@@ -39,8 +39,8 @@ export async function createShare(input: Input, options: ShareOptions, passphras
 		const rawKey = await keyToBase64url(key);
 		fragment = options.version === 'legacy' ? rawKey : `v3.${input.kind}.${rawKey}`;
 	}
-	const { id, expiresAt } = await createSecret(ciphertext, options, type, signal);
-	return { path: `/s/${id}#${fragment}`, expiresAt };
+	const { id, expiresAt, receipt } = await createSecret(ciphertext, options, type, signal);
+	return { path: `/s/${id}#${fragment}`, expiresAt, receipt };
 }
 
 export function createErrorMessage(error: unknown) {
