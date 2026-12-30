@@ -15,7 +15,8 @@ jobs:
       contents: read
   release:
     needs: checks
-    runs-on: ubuntu-latest
+    # Match the Linux environment used to rehearse the CGO server build.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
