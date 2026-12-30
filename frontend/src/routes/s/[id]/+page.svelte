@@ -19,6 +19,7 @@
 	let downloadFailed = $state(false);
 	let passphrase = $state('');
 	let pending = $state<PendingShare>();
+	const legacyLink = $derived(IDs.legacy.test($page.params.id ?? ''));
 	const protectedLink = $derived(IDs.v3p.test($page.params.id ?? ''));
 	let generation = 0;
 	onDestroy(clear);
@@ -79,7 +80,7 @@
 		}
 	}
 
-	const errorMessages = {
+	const errorMessages = $derived({
 		unsupported: {
 			title: 'Unsupported link',
 			detail: 'This client cannot read this link. Nothing was retrieved.'
@@ -90,7 +91,9 @@
 		},
 		'not-found': {
 			title: 'Secret not found',
-			detail: 'This secret no longer exists. It may have been viewed already or expired.'
+			detail: legacyLink
+				? 'This secret may have been viewed already or expired.'
+				: 'This secret may have been viewed already, expired or revoked.'
 		},
 		'invalid-link': {
 			title: 'Invalid link',
@@ -104,7 +107,7 @@
 			title: 'Transfer interrupted',
 			detail: 'The server may have removed its copy. For a one-time link, ask the sender for a new one.'
 		}
-	};
+	});
 </script>
 
 <svelte:window onpagehide={clear} />
@@ -205,7 +208,7 @@
 						<p>The server removed its copy. Save what you need before closing this tab.</p>
 					{:else}
 						<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-						<p>This secret will remain available until it expires.</p>
+						<p>{legacyLink ? 'This link can be used again until it expires.' : 'This link can be used again until it expires or is revoked.'}</p>
 					{/if}
 				</div>
 				<button type="button" class="link-home secondary" onclick={clear}>Clear from this tab</button>
