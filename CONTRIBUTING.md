@@ -5,8 +5,8 @@ contributions are welcome — bug fixes, features, docs, and security reports.
 
 ## Ground rules
 
-- **Keep dependencies minimal.** 1 Go dependency (`go-sqlite3`), 0 frontend
-  runtime deps. New deps need a strong justification.
+- **Keep dependencies minimal.** 1 Go dependency (`go-sqlite3`), 1 frontend
+  runtime dependency (`qrcode`). New deps need a strong justification.
 - **Never weaken the zero-knowledge model.** The server must never see plaintext
   or keys. If a change could let the server decrypt secrets, it won't be merged.
 - **Match the surrounding style.** `gofmt` for Go, Prettier defaults for
@@ -14,7 +14,7 @@ contributions are welcome — bug fixes, features, docs, and security reports.
 
 ## Local setup
 
-Requires **Go 1.22+** and **Node 20+**.
+Requires **Go 1.22+** with a C compiler and **Node 20+**. The end-to-end suite uses Python 3 with sqlite3 for disposable expiry fixtures and Unix test helpers.
 
 ```bash
 git clone https://github.com/davidfeldi/passwd-page
@@ -49,7 +49,10 @@ cd frontend && npx vitest run && cd ..
 make e2e
 ```
 
-Please make sure `go test ./...` and `vitest` pass before opening a PR.
+Run `make test e2e` for a complete feature. CI also runs the race detector, vet,
+a container replacement check and a previous-reader check. To include the
+previous-reader check locally, set `PASSWD_PREVIOUS_CLI` to the absolute path
+of a CLI built from tag v3.0.3. All test links must point at the isolated server.
 
 ## Pull request workflow
 

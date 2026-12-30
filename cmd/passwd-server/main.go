@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -17,11 +18,18 @@ import (
 	"github.com/davidfeldi/passwd-page/internal/storage"
 )
 
+var version = "dev"
+
 func main() {
+	showVersion := flag.Bool("version", false, "Print the server version")
 	bind := flag.String("bind", "", "Listen address (default all interfaces)")
 	port := flag.Int("port", 8080, "HTTP listen port")
 	dbPath := flag.String("db", "passwd.db", "SQLite database path")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
 
 	// Respect PORT env var (set by Render.com) if -port flag wasn't explicitly provided.
 	if envPort := os.Getenv("PORT"); envPort != "" {

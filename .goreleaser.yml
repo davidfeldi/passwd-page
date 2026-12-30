@@ -15,7 +15,7 @@ builds:
     goarch:
       - amd64
     ldflags:
-      - -s -w
+      - -s -w -X main.version={{ .Version }}
 
   - id: passwd-cli
     main: ./cmd/passwd

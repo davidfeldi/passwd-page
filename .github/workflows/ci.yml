@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-go@v5
         with:
@@ -27,8 +29,19 @@ jobs:
         run: make install-deps
       - name: Install Chromium
         run: cd e2e && npx playwright install --with-deps chromium
+      - name: Build the v3.0.3 reader for compatibility checks
+        run: |
+          previous=$(mktemp -d)
+          git archive 73b7c658bba063a6192f979b463e8a96992d08c9 | tar -x -C "$previous"
+          (cd "$previous" && go build -o passwd ./cmd/passwd)
+          echo "PASSWD_PREVIOUS_CLI=$previous/passwd" >> "$GITHUB_ENV"
       - name: Build and run the local release checks
-        run: make test e2e
+        run: |
+          make VERSION="$GITHUB_SHA" test e2e
+          test "$(./passwd-server --version)" = "$GITHUB_SHA"
+          test "$(./passwd version)" = "$GITHUB_SHA"
+          test "$(./passwd-mcp --version)" = "$GITHUB_SHA"
+          go vet ./...
       - name: Check concurrency
         run: go test -race ./...
       - name: Verify persistent storage across container replacement

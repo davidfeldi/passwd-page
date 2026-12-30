@@ -6,6 +6,8 @@ FRONTEND_BUILD := frontend/build
 
 GO ?= go
 NPM ?= npm
+VERSION ?= dev
+VERSION_FLAGS := -ldflags "-X main.version=$(VERSION)"
 
 # Ad-hoc codesign is required on Apple Silicon macOS to avoid SIGKILL on
 # freshly-built CGO binaries. No-op on Linux.
@@ -50,15 +52,15 @@ e2e/node_modules/.package-lock.json: e2e/package-lock.json e2e/package.json
 backend: $(BINARIES)
 
 passwd-server: frontend
-	$(GO) build -o $@ ./cmd/passwd-server
+	$(GO) build $(VERSION_FLAGS) -o $@ ./cmd/passwd-server
 	@$(call CODESIGN,$@)
 
 passwd:
-	$(GO) build -o $@ ./cmd/passwd
+	$(GO) build $(VERSION_FLAGS) -o $@ ./cmd/passwd
 	@$(call CODESIGN,$@)
 
 passwd-mcp:
-	$(GO) build -o $@ ./cmd/passwd-mcp
+	$(GO) build $(VERSION_FLAGS) -o $@ ./cmd/passwd-mcp
 	@$(call CODESIGN,$@)
 
 test: test-go test-frontend
@@ -67,7 +69,7 @@ test-go: frontend
 	$(GO) test ./...
 
 test-frontend: frontend
-	cd frontend && npx vitest run
+	cd frontend && ./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vitest run
 
 e2e: build e2e/node_modules/.package-lock.json
 	cd e2e && ./node_modules/.bin/playwright test

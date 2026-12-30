@@ -12,7 +12,7 @@ trap cleanup EXIT
 start() {
   cid=$(docker run -d -p 127.0.0.1::8080 -v "$volume:/var/lib/passwd-page" "$image")
   for attempt in $(seq 1 30); do
-    if docker exec "$cid" wget -q -O /dev/null http://127.0.0.1:8080/health; then return; fi
+    if docker exec "$cid" wget -q -O /dev/null http://127.0.0.1:8080/ready; then return; fi
     sleep 1
   done
   exit 1

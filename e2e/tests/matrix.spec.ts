@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { test, expect } from './fixture';
 import { clients, type Sample } from './clients';
 
@@ -39,3 +40,18 @@ test('reusable and legacy links survive cross-client reads', async ({ baseURL, p
     expect(cli(['get'], Buffer.from(link)).equals(samples[0].bytes)).toBe(true);
   }
 });
+
+const previous = process.env.PASSWD_PREVIOUS_CLI;
+if (previous) {
+  test('v3.0.3 declines new links and can still read an explicit legacy link', async ({ baseURL, sandbox }) => {
+    const { cli } = clients(baseURL!, sandbox);
+    const input = samples[0].bytes;
+    for (const legacy of [false, true]) {
+      const link = cli(legacy ? ['create', '--legacy'] : ['create'], input).toString().trim();
+      const result = spawnSync(previous, ['get', link], { env: { PASSWD_SERVER: baseURL } });
+      expect(result.status).toBe(legacy ? 0 : 1);
+      if (legacy) expect(result.stdout.equals(input)).toBe(true);
+      else expect(cli(['get'], Buffer.from(link)).equals(input)).toBe(true);
+    }
+  });
+}
