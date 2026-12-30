@@ -2,15 +2,11 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"os"
-	"strings"
 
-	"github.com/davidfeldi/passwd-page/internal/client"
-	"github.com/davidfeldi/passwd-page/pkg/crypto"
+	"github.com/davidfeldi/passwd-page/internal/protocol"
 )
 
 // JSON-RPC types
@@ -23,10 +19,10 @@ type request struct {
 }
 
 type response struct {
-	JSONRPC string      `json:"jsonrpc"`
+	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
-	Result  any         `json:"result,omitempty"`
-	Error   *rpcError   `json:"error,omitempty"`
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
 }
 
 type rpcError struct {
@@ -37,9 +33,9 @@ type rpcError struct {
 // MCP types
 
 type serverInfo struct {
-	ProtocolVersion string     `json:"protocolVersion"`
-	Capabilities    caps       `json:"capabilities"`
-	ServerInfo      nameVer    `json:"serverInfo"`
+	ProtocolVersion string  `json:"protocolVersion"`
+	Capabilities    caps    `json:"capabilities"`
+	ServerInfo      nameVer `json:"serverInfo"`
 }
 
 type caps struct {
@@ -70,36 +66,8 @@ type property struct {
 	Enum        []string `json:"enum,omitempty"`
 }
 
-// allowedSecretTypes lists the type hints understood by the server. Must
-// stay in sync with internal/server/handlers.go.
-var allowedSecretTypes = []string{
-	"text", "file", "postgres_url", "api_key", "ssh_key",
-	"env_file", "jwt", "oauth_token",
-}
-
-// allowedTTLs lists the accepted TTL values. Must stay in sync with
-// internal/server/handlers.go.
-var allowedTTLs = []string{"5m", "15m", "1h", "24h", "7d", "30d"}
-
-func isAllowedSecretType(t string) bool {
-	for _, a := range allowedSecretTypes {
-		if a == t {
-			return true
-		}
-	}
-	return false
-}
-
-func isAllowedTTL(t string) bool {
-	for _, a := range allowedTTLs {
-		if a == t {
-			return true
-		}
-	}
-	return false
-}
-
 type toolResult struct {
+	IsError bool           `json:"isError,omitempty"`
 	Content []contentBlock `json:"content"`
 }
 
@@ -110,56 +78,34 @@ type contentBlock struct {
 
 // Tool definitions
 
-var tools = []tool{
-	{
-		Name:        "share_secret",
-		Description: "Encrypt and share a secret via passwd.page. Returns a one-time URL. TTL options: 5m, 15m, 1h, 24h, 7d, 30d (default 24h). Optionally tag the secret with a 'type' hint so the receiving agent knows the schema (text, file, postgres_url, api_key, ssh_key, env_file, jwt, oauth_token).",
-		InputSchema: toolSchema{
-			Type: "object",
-			Properties: map[string]property{
-				"secret":          {Type: "string", Description: "The secret to share"},
-				"ttl":             {Type: "string", Description: "Time to live. One of: 5m, 15m, 1h, 24h, 7d, 30d", Default: "24h", Enum: allowedTTLs},
-				"burn_after_read": {Type: "boolean", Description: "Destroy secret after first read", Default: true},
-				"type": {
-					Type:        "string",
-					Description: "Optional schema hint for the receiving agent. One of: text, file, postgres_url, api_key, ssh_key, env_file, jwt, oauth_token. Defaults to 'text'.",
-					Default:     "text",
-					Enum:        allowedSecretTypes,
-				},
-			},
-			Required: []string{"secret"},
-		},
-	},
-	{
-		Name:        "share_file",
-		Description: "Encrypt and share a file via passwd.page WITHOUT the agent seeing its contents. The file is read directly by the tool — its contents never enter the conversation context. Ideal for .env files, credentials, keys. TTL options: 5m, 15m, 1h, 24h, 7d, 30d (default 24h). Secret 'type' is automatically set to 'file' but may be overridden (e.g. env_file, ssh_key).",
-		InputSchema: toolSchema{
-			Type: "object",
-			Properties: map[string]property{
-				"path":            {Type: "string", Description: "Absolute path to the file to encrypt and share"},
-				"ttl":             {Type: "string", Description: "Time to live. One of: 5m, 15m, 1h, 24h, 7d, 30d", Default: "24h", Enum: allowedTTLs},
-				"burn_after_read": {Type: "boolean", Description: "Destroy secret after first read", Default: true},
-				"type": {
-					Type:        "string",
-					Description: "Optional schema hint (defaults to 'file'). One of: text, file, postgres_url, api_key, ssh_key, env_file, jwt, oauth_token.",
-					Default:     "file",
-					Enum:        allowedSecretTypes,
-				},
-			},
-			Required: []string{"path"},
-		},
-	},
-	{
-		Name:        "retrieve_secret",
-		Description: "Retrieve and decrypt a secret from a passwd.page URL. Response includes a 'type' field describing the schema of the secret (e.g. api_key, postgres_url).",
-		InputSchema: toolSchema{
-			Type: "object",
-			Properties: map[string]property{
-				"url": {Type: "string", Description: "Full passwd.page URL including #key fragment"},
-			},
-			Required: []string{"url"},
-		},
-	},
+// Generate discovery and dispatch permissions from one operator policy.
+func tools() []tool {
+	prop := func(description string) property { return property{Type: "string", Description: description} }
+	url := prop("Complete share link including fragment. The host can retain this input.")
+	path := prop("Single filename in the directory authorized by the operator.")
+	schema := func(field string, input property, hint string) toolSchema {
+		return toolSchema{Type: "object", Required: []string{field}, Properties: map[string]property{
+			field:             input,
+			"ttl":             {Type: "string", Description: "Expiration", Default: protocol.DefaultTTL, Enum: protocol.TTLs},
+			"type":            {Type: "string", Description: "Semantic hint", Default: hint, Enum: protocol.Types},
+			"burn_after_read": {Type: "boolean", Description: "Remove on first retrieval", Default: true},
+			"legacy":          {Type: "boolean", Description: "Explicitly create for an older installation", Default: false},
+		}}
+	}
+	list := []tool{
+		{Name: "deliver_secret", Description: "Save to an approved private local file. Returns a receipt. Requires PASSWD_MCP_WRITE_DIR and PASSWD_MCP_APPROVER.",
+			InputSchema: toolSchema{Type: "object", Required: []string{"url", "path"}, Properties: map[string]property{"url": url, "path": path, "raw": {Type: "boolean", Description: "Keep the original legacy payload bytes"}}}},
+	}
+	if os.Getenv("PASSWD_MCP_READ_DIR") != "" {
+		list = append(list, tool{Name: "share_file", Description: "Share an approved file up to 1 MiB. Returns the complete link to the host.", InputSchema: schema("path", path, "file")})
+	}
+	if os.Getenv("PASSWD_MCP_PLAINTEXT") == "true" {
+		list = append(list,
+			tool{Name: "share_secret", Description: "Send plaintext through the host and return a complete share link.", InputSchema: schema("secret", prop("Plaintext visible to the host"), "text")},
+			tool{Name: "retrieve_secret", Description: "Return decrypted text to the host. Use deliver_secret for files.", InputSchema: toolSchema{Type: "object", Required: []string{"url"}, Properties: map[string]property{"url": url}}},
+		)
+	}
+	return list
 }
 
 var version = "dev"
@@ -169,7 +115,7 @@ const mcpUsageText = `passwd-mcp — MCP tool server for passwd.page (JSON-RPC o
 It is normally launched by an MCP client (Claude Code, Claude Desktop), not
 run by hand. With no arguments it speaks MCP on stdin/stdout.
 
-Tools: share_secret, share_file, retrieve_secret
+Default tool: deliver_secret (requires file approval configuration)
 
 Usage:
   passwd-mcp [flags]
@@ -181,6 +127,10 @@ Flags:
   -h, --help      Show this help
 
 Environment:
+  PASSWD_MCP_WRITE_DIR   Absolute private output directory
+  PASSWD_MCP_READ_DIR    Optional approved input directory for share_file
+  PASSWD_MCP_APPROVER    Absolute path to a host approval executable
+  PASSWD_MCP_PLAINTEXT   Set true to expose share_secret and retrieve_secret
   PASSWD_SERVER   Server URL (default: https://passwd.page)
 `
 
@@ -220,7 +170,7 @@ func main() {
 			showConfig()
 			return
 		case "--list-tools":
-			for _, t := range tools {
+			for _, t := range tools() {
 				fmt.Println(t.Name)
 			}
 			return
@@ -234,10 +184,9 @@ func main() {
 		fmt.Fprintf(os.Stderr, format+"\n", args...)
 	}
 
-	apiClient := client.NewClient("")
 	scanner := bufio.NewScanner(os.Stdin)
 	// Increase buffer for large secrets.
-	scanner.Buffer(make([]byte, 0, 1024*1024), 1024*1024)
+	scanner.Buffer(make([]byte, 64*1024), 8<<20)
 
 	log("passwd-mcp server started")
 
@@ -249,17 +198,17 @@ func main() {
 
 		var req request
 		if err := json.Unmarshal(line, &req); err != nil {
-			log("invalid JSON: %v", err)
+			log("invalid JSON")
 			continue
 		}
 
 		// Notifications have no id — no response needed.
 		if req.ID == nil {
-			log("notification: %s", req.Method)
+
 			continue
 		}
 
-		resp := handle(req, apiClient, log)
+		resp := handle(req)
 		resp.JSONRPC = "2.0"
 		resp.ID = req.ID
 
@@ -277,226 +226,24 @@ func main() {
 	}
 }
 
-func handle(req request, apiClient *client.Client, log func(string, ...any)) response {
+func handle(req request) response {
 	switch req.Method {
 	case "initialize":
 		return response{Result: serverInfo{
 			ProtocolVersion: "2024-11-05",
 			Capabilities:    caps{Tools: &struct{}{}},
-			ServerInfo:      nameVer{Name: "passwd-mcp", Version: "1.0.0"},
+			ServerInfo:      nameVer{Name: "passwd-mcp", Version: version},
 		}}
 
 	case "tools/list":
 		return response{Result: struct {
 			Tools []tool `json:"tools"`
-		}{Tools: tools}}
+		}{Tools: tools()}}
 
 	case "tools/call":
-		return handleToolCall(req.Params, apiClient, log)
+		return handleToolCall(req.Params)
 
 	default:
-		return response{Error: &rpcError{Code: -32601, Message: "method not found: " + req.Method}}
+		return response{Error: &rpcError{Code: -32601, Message: "method not found"}}
 	}
-}
-
-func handleToolCall(params json.RawMessage, apiClient *client.Client, log func(string, ...any)) response {
-	var call struct {
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
-	}
-	if err := json.Unmarshal(params, &call); err != nil {
-		return response{Error: &rpcError{Code: -32602, Message: "invalid params: " + err.Error()}}
-	}
-
-	switch call.Name {
-	case "share_secret":
-		return shareSecret(call.Arguments, apiClient, log)
-	case "share_file":
-		return shareFile(call.Arguments, apiClient, log)
-	case "retrieve_secret":
-		return retrieveSecret(call.Arguments, apiClient, log)
-	default:
-		return response{Error: &rpcError{Code: -32602, Message: "unknown tool: " + call.Name}}
-	}
-}
-
-func shareSecret(args json.RawMessage, apiClient *client.Client, log func(string, ...any)) response {
-	var p struct {
-		Secret        string `json:"secret"`
-		TTL           string `json:"ttl"`
-		BurnAfterRead *bool  `json:"burn_after_read"`
-		Type          string `json:"type"`
-	}
-	if err := json.Unmarshal(args, &p); err != nil {
-		return toolError("invalid arguments: " + err.Error())
-	}
-	if p.Secret == "" {
-		return toolError("secret is required")
-	}
-	if p.TTL == "" {
-		p.TTL = "24h"
-	}
-	if !isAllowedTTL(p.TTL) {
-		return toolError("invalid ttl: must be one of 5m, 15m, 1h, 24h, 7d, 30d")
-	}
-	burn := true
-	if p.BurnAfterRead != nil {
-		burn = *p.BurnAfterRead
-	}
-	if p.Type == "" {
-		p.Type = "text"
-	}
-	if !isAllowedSecretType(p.Type) {
-		return toolError("invalid type: must be one of text, file, postgres_url, api_key, ssh_key, env_file, jwt, oauth_token")
-	}
-
-	key, err := crypto.GenerateKey()
-	if err != nil {
-		return toolError("generate key: " + err.Error())
-	}
-
-	ciphertext, err := crypto.Encrypt([]byte(p.Secret), key)
-	if err != nil {
-		return toolError("encrypt: " + err.Error())
-	}
-
-	ctx := context.Background()
-	id, _, err := apiClient.CreateSecretWithType(ctx, ciphertext, p.TTL, burn, p.Type)
-	if err != nil {
-		return toolError("create secret: " + err.Error())
-	}
-
-	serverURL := os.Getenv("PASSWD_SERVER")
-	if serverURL == "" {
-		serverURL = "https://passwd.page"
-	}
-
-	secretURL := fmt.Sprintf("%s/s/%s#%s", serverURL, id, crypto.KeyToBase64url(key))
-	log("shared secret: %s", id)
-
-	result, _ := json.Marshal(map[string]string{"url": secretURL})
-	return response{Result: toolResult{Content: []contentBlock{{Type: "text", Text: string(result)}}}}
-}
-
-func shareFile(args json.RawMessage, apiClient *client.Client, log func(string, ...any)) response {
-	var p struct {
-		Path          string `json:"path"`
-		TTL           string `json:"ttl"`
-		BurnAfterRead *bool  `json:"burn_after_read"`
-		Type          string `json:"type"`
-	}
-	if err := json.Unmarshal(args, &p); err != nil {
-		return toolError("invalid arguments: " + err.Error())
-	}
-	if p.Path == "" {
-		return toolError("path is required")
-	}
-	if p.TTL == "" {
-		p.TTL = "24h"
-	}
-	if !isAllowedTTL(p.TTL) {
-		return toolError("invalid ttl: must be one of 5m, 15m, 1h, 24h, 7d, 30d")
-	}
-	burn := true
-	if p.BurnAfterRead != nil {
-		burn = *p.BurnAfterRead
-	}
-	if p.Type == "" {
-		p.Type = "file"
-	}
-	if !isAllowedSecretType(p.Type) {
-		return toolError("invalid type: must be one of text, file, postgres_url, api_key, ssh_key, env_file, jwt, oauth_token")
-	}
-
-	// Read file directly — contents never enter the agent's context
-	fileData, err := os.ReadFile(p.Path)
-	if err != nil {
-		return toolError("read file: " + err.Error())
-	}
-
-	key, err := crypto.GenerateKey()
-	if err != nil {
-		return toolError("generate key: " + err.Error())
-	}
-
-	ciphertext, err := crypto.Encrypt(fileData, key)
-	if err != nil {
-		return toolError("encrypt: " + err.Error())
-	}
-
-	ctx := context.Background()
-	id, _, err := apiClient.CreateSecretWithType(ctx, ciphertext, p.TTL, burn, p.Type)
-	if err != nil {
-		return toolError("create secret: " + err.Error())
-	}
-
-	serverURL := os.Getenv("PASSWD_SERVER")
-	if serverURL == "" {
-		serverURL = "https://passwd.page"
-	}
-
-	secretURL := fmt.Sprintf("%s/s/%s#%s", serverURL, id, crypto.KeyToBase64url(key))
-	log("shared file %s as secret: %s", p.Path, id)
-
-	result, _ := json.Marshal(map[string]string{"url": secretURL})
-	return response{Result: toolResult{Content: []contentBlock{{Type: "text", Text: string(result)}}}}
-}
-
-func retrieveSecret(args json.RawMessage, apiClient *client.Client, log func(string, ...any)) response {
-	var p struct {
-		URL string `json:"url"`
-	}
-	if err := json.Unmarshal(args, &p); err != nil {
-		return toolError("invalid arguments: " + err.Error())
-	}
-	if p.URL == "" {
-		return toolError("url is required")
-	}
-
-	parsed, err := url.Parse(p.URL)
-	if err != nil {
-		return toolError("invalid url: " + err.Error())
-	}
-
-	// Extract secret ID from path: /s/{id}
-	pathParts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
-	if len(pathParts) < 2 || pathParts[0] != "s" {
-		return toolError("invalid passwd.page URL path, expected /s/{id}")
-	}
-	id := pathParts[1]
-
-	fragment := parsed.Fragment
-	if fragment == "" {
-		return toolError("URL is missing #key fragment")
-	}
-
-	key, err := crypto.Base64urlToKey(fragment)
-	if err != nil {
-		return toolError("invalid key in fragment: " + err.Error())
-	}
-
-	ctx := context.Background()
-	ciphertext, _, secretType, err := apiClient.GetSecretWithType(ctx, id)
-	if err != nil {
-		return toolError("get secret: " + err.Error())
-	}
-
-	plaintext, err := crypto.Decrypt(ciphertext, key)
-	if err != nil {
-		return toolError("decrypt: " + err.Error())
-	}
-
-	log("retrieved secret: %s", id)
-
-	result, _ := json.Marshal(map[string]string{
-		"secret": string(plaintext),
-		"type":   secretType,
-	})
-	return response{Result: toolResult{Content: []contentBlock{{Type: "text", Text: string(result)}}}}
-}
-
-func toolError(msg string) response {
-	// Use json.Marshal to safely encode the error message, preventing JSON injection.
-	errJSON, _ := json.Marshal(map[string]string{"error": msg})
-	return response{Result: toolResult{Content: []contentBlock{{Type: "text", Text: string(errJSON)}}}}
 }

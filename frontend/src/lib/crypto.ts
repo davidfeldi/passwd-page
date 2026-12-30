@@ -129,9 +129,7 @@ export type EnvelopeV2 = {
 };
 
 export function base64urlEncodeBytes(bytes: Uint8Array): string {
-	return toBase64url(
-		bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
-	);
+	return toBase64url(bytes.slice().buffer);
 }
 
 export function base64urlDecodeBytes(b64: string): Uint8Array {
@@ -204,7 +202,7 @@ export async function unwrapInnerKey(
 	passphraseKey: CryptoKey
 ): Promise<CryptoKey> {
 	const raw = await crypto.subtle.decrypt(
-		{ name: AES_GCM, iv },
+		{ name: AES_GCM, iv: iv.slice() },
 		passphraseKey,
 		wrapped as BufferSource
 	);

@@ -18,6 +18,7 @@ import (
 )
 
 func main() {
+	bind := flag.String("bind", "", "Listen address (default all interfaces)")
 	port := flag.Int("port", 8080, "HTTP listen port")
 	dbPath := flag.String("db", "passwd.db", "SQLite database path")
 	flag.Parse()
@@ -76,6 +77,7 @@ func main() {
 	// Create and start server.
 	srv := server.NewServer(store,
 		server.WithPort(*port),
+		server.WithBind(*bind),
 		server.WithFrontend(frontendFS),
 	)
 

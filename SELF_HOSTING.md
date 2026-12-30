@@ -32,7 +32,26 @@ Then open <http://localhost:8080>.
 
 The named volume `passwd-data` is mounted at `/var/lib/passwd-page` inside the
 container and holds `data.db` (SQLite + WAL). It survives `docker compose
-down` and container rebuilds. To wipe state: `docker compose down -v`.
+down` and container rebuilds. Removing the volume (including with `down -v`) permanently discards unread links.
+
+For a standalone container use the same database path and a named volume.
+
+```sh
+docker build -t passwd-page:local .
+docker run --rm -p 127.0.0.1:8080:8080 -v passwd-data:/var/lib/passwd-page passwd-page:local
+```
+
+Run **one replica** against a persistent local disk. Use a private data directory
+(mode 0700) for the database, WAL and shared memory. The previous standalone
+image used `/app/passwd.db`. Stop writes, shut it down cleanly and migrate
+that database and any sidecars to the new path before replacing the container.
+Compose already used the new path. Keep the original volume for rollback.
+Never restore an old snapshot as a routine rollback. It can make single-use
+shares available again. Avoid retaining snapshots beyond the sharing lifetime.
+
+The free Render blueprint is a demo. Restarts, spin-downs and redeployments
+can discard unread shares. Use a persistent disk at `/var/lib/passwd-page`
+on a disk-capable service or the Compose deployment for durable sharing.
 
 ### Upgrade
 
@@ -70,7 +89,7 @@ sudo install -m 0755 passwd-server /usr/local/bin/passwd-server
 sudo useradd --system --home-dir /var/lib/passwd-page --shell /usr/sbin/nologin passwd
 sudo mkdir -p /var/lib/passwd-page
 sudo chown passwd:passwd /var/lib/passwd-page
-sudo chmod 0750 /var/lib/passwd-page
+sudo chmod 0700 /var/lib/passwd-page
 ```
 
 ### Install the unit
@@ -118,7 +137,7 @@ server {
         proxy_http_version 1.1;
         proxy_set_header   Host              $host;
         proxy_set_header   X-Real-IP         $remote_addr;
-        proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header   X-Forwarded-For   $remote_addr;
         proxy_set_header   X-Forwarded-Proto $scheme;
     }
 }
@@ -140,6 +159,7 @@ sudo systemctl start passwd-page
 
 | Flag  | Default          | Description          |
 | ----- | ---------------- | -------------------- |
+| -bind | all interfaces | Bind to 127.0.0.1 behind a local proxy |
 | -port | 8080             | HTTP listen port     |
 | -db   | passwd.db (cwd)  | SQLite database path |
 

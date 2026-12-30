@@ -25,7 +25,31 @@ export function bytesToBase64(buf: ArrayBuffer): string {
 	return btoa(binary);
 }
 
-export function parseFile(obj: unknown): SharedFile {
+function validMetadata(name: string, mime: string): boolean {
+	const encoder = new TextEncoder();
+	return encoder.encode(name).length <= 255 && encoder.encode(mime).length <= 255;
+}
+
+export class FileMetadataError extends Error {
+	constructor() {
+		super('Use a filename and media type of at most 255 bytes each.');
+	}
+}
+
+export async function fileEnvelope(file: File, legacy: boolean) {
+	const mime = file.type || 'application/octet-stream';
+	if (!validMetadata(file.name, mime)) throw new FileMetadataError();
+	return {
+		kind: 'file',
+		type: legacy ? undefined : 'file',
+		name: file.name,
+		mime,
+		size: file.size,
+		data: bytesToBase64(await file.arrayBuffer())
+	};
+}
+
+export function parseFile(obj: unknown, legacy = false): SharedFile {
 	if (
 		!obj || typeof obj !== 'object' ||
 		!('name' in obj) || typeof obj.name !== 'string' ||
@@ -36,8 +60,9 @@ export function parseFile(obj: unknown): SharedFile {
 		obj.data.length !== Math.ceil(obj.size / 3) * 4
 	) throw new Error('Invalid file');
 
+	if (!legacy && !validMetadata(obj.name, obj.mime)) throw new FileMetadataError();
 	const binary = atob(obj.data);
-	if (binary.length !== obj.size) throw new Error('Invalid file size');
+	if (binary.length !== obj.size || btoa(binary) !== obj.data) throw new Error('Invalid file data');
 	const bytes = new Uint8Array(binary.length);
 	for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
 
