@@ -1,0 +1,4 @@
+{
+  "ttls": ["5m", "15m", "1h", "24h", "7d", "30d"],
+  "types": ["text", "file", "postgres_url", "api_key", "ssh_key", "env_file", "jwt", "oauth_token"]
+}

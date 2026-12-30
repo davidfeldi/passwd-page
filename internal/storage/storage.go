@@ -4,6 +4,8 @@ package storage
 import (
 	"context"
 	"time"
+
+	"github.com/davidfeldi/passwd-page/internal/protocol"
 )
 
 // Secret represents an encrypted secret stored in the system.
@@ -17,17 +19,14 @@ type Secret struct {
 	Type          string
 }
 
-// ShareFormat selects the storage namespace. The zero value preserves existing links.
-type ShareFormat uint8
+// The zero value preserves existing links.
+type ShareFormat = protocol.ShareFormat
 
 const (
-	Legacy ShareFormat = iota
-	V3
-	Protected
+	Legacy    = protocol.Legacy
+	V3        = protocol.V3
+	Protected = protocol.Protected
 )
-
-const V3Prefix = "v3_"
-const ProtectedPrefix = "v3p_"
 
 // CreateParams holds the parameters for creating a new secret.
 type CreateParams struct {
