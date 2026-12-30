@@ -1,6 +1,43 @@
 # Reliable sharing across the browser, CLI and MCP
 
-**Implementation plan · 8dfc4ba · proposed decisions · no application changes yet**
+**Implementation plan · baseline `8dfc4ba` · release candidate `e2e24a4`**
+
+## Implementation results
+
+The local candidate includes the ordinary sharing changes and the browser-only
+protected profile. **Protected creation remains off by default.** The agent
+[review record](../architecture/protected-sharing.md#review-and-rollout) covers
+functional behavior. General enablement and publication remain open.
+
+| Checkpoint | Evidence from the local build |
+|---|---|
+| A–F | Built in a clean archive with locked npm installs. Original Chromium journeys, CLI and MCP checks, request privacy tests and Docker volume replacement passed. A separate second build picked up a changed Go source and embedded asset. |
+| G–J | Explicit consumption, legacy compatibility, concurrent reads, readiness under disk pressure, interrupted delivery, local assets and CSP passed. Scheduled cleanup removed a synthetic expired SQLite row and the process shut down cleanly. |
+| K–L and N | All nine sender and reader combinations passed Unicode text, binary, empty file and 1 MiB comparisons. Oversize rejection, expiry, reusable reads, throttling and the previous v3.0.3 CLI check passed. |
+| R, M and P | Protected text and 1 MiB file round trips, wrong-passphrase local retry, unsupported clients, form cleanup, expiry, interrupted transfers and read-after-disable passed. The default-on release is held. |
+
+The complete run passed Go tests, the Go race detector, vet, TypeScript,
+30 Vitest tests and 31 Playwright scenarios including the previous CLI.
+This run used Go 1.25.9 on macOS, local Chromium and Docker. The release
+workflow dependency was checked locally. GitHub-hosted CI, packaging and
+publication have not run. A local Darwin linker warning during race testing
+did not fail the run.
+
+### Rollout
+
+1. Deploy readers on a persistent volume, retaining the original data path.
+   Use `PASSWD_DISABLE_V3_WRITES=true` to stage the upgrade or pause new v3
+   writes. Keep legacy retrieval active. Verify [readiness](../../SELF_HOSTING.md)
+   and restart persistence before allowing new links.
+2. Upgrade senders with their readers. For older installations explicitly
+   choose legacy mode. Migrate MCP file approvals and caller expectations
+   using the [MCP guide](../mcp.md). Keep plaintext tools disabled by default.
+3. Leave `PASSWD_PROTECTED_CREATION` unset for general use pending independent
+   security review. For an opt-in evaluation, disable this flag again to
+   withdraw creation. Serve already-issued links until they expire. Roll back
+   browser changes with their matching embedded assets and CSP policy.
+
+## Original work breakdown
 
 [Open the interactive flow mock](./sharing-flows.html) · [Parallel work map](#parallel-work-map) · [Release checks](#release-checks) · [Coverage](#coverage)
 
@@ -230,4 +267,4 @@ These are proposed defaults for this plan. Record changes here before parallel i
 | Related · Third-party shell, documentation and audit claims | B | J, N, P, embedded-browser verification |
 | Shared logic · duplicated flow, policy and payloads | B, C | G, H, K, L, one workflow per runtime |
 
-**Completion rule** — Every owner supplies one working example, one failure case, proof of database state or absence of a network call where relevant, a list of changed files, and rollback instructions. The coordinator records actual results at each release checkpoint. All tests above are planned, not reported as executed.
+**Completion rule** — Every owner supplies one working example, one failure case, proof of database state or absence of a network call where relevant, a list of changed files, and rollback instructions. The coordinator records actual results at each release checkpoint. The implementation results above identify the checks executed for this candidate.
