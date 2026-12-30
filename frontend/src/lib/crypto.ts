@@ -54,6 +54,9 @@ export async function keyToBase64url(key: CryptoKey): Promise<string> {
  */
 export async function base64urlToKey(b64: string): Promise<CryptoKey> {
 	const raw = fromBase64url(b64);
+	if (raw.byteLength !== 32 || toBase64url(raw) !== b64) {
+		throw new Error('Invalid key');
+	}
 	return crypto.subtle.importKey('raw', raw, { name: AES_GCM, length: KEY_LENGTH }, true, [
 		'encrypt',
 		'decrypt'
@@ -94,6 +97,10 @@ export async function encrypt(plaintext: string, key: CryptoKey): Promise<string
  * 4. Decode UTF-8 and return plaintext
  */
 export async function decrypt(encoded: string, key: CryptoKey): Promise<string> {
+	return new TextDecoder().decode(await decryptBytes(encoded, key));
+}
+
+export async function decryptBytes(encoded: string, key: CryptoKey): Promise<ArrayBuffer> {
 	const combined = new Uint8Array(fromBase64url(encoded));
 
 	if (combined.byteLength <= IV_LENGTH) {
@@ -103,21 +110,11 @@ export async function decrypt(encoded: string, key: CryptoKey): Promise<string> 
 	const iv = combined.slice(0, IV_LENGTH);
 	const ciphertext = combined.slice(IV_LENGTH);
 
-	const plaintext = await crypto.subtle.decrypt({ name: AES_GCM, iv }, key, ciphertext);
-
-	return new TextDecoder().decode(plaintext);
+	return crypto.subtle.decrypt({ name: AES_GCM, iv }, key, ciphertext);
 }
 
-// --- Passphrase wrapping (v2 envelope) ---
-//
-// Stacked encryption:
-//   inner_key   = random 256-bit AES-GCM key (still lives in URL fragment)
-//   inner_ct    = AES-256-GCM(inner_key, plaintext)
-//   pass_key    = PBKDF2-SHA256(passphrase, salt, 600_000 iters) -> 256-bit
-//   wrapped_key = AES-256-GCM(pass_key, raw(inner_key))     // iv || ct || tag
-//
-// The passphrase never leaves the browser. Server only sees the JSON envelope
-// string; it has no way to unwrap without the passphrase.
+// Experimental v2 helpers are retained for historical fixtures only.
+// No released server accepts this envelope. Do not enable it for new links.
 
 export const KDF_ID = 'pbkdf2-sha256-600k';
 export const KDF_ITERATIONS = 600_000;

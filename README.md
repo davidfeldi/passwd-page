@@ -23,52 +23,29 @@
 [![MIT License](https://img.shields.io/badge/License-MIT-green.svg)](https://choosealicense.com/licenses/mit/)
 
 
-**Zero-knowledge secret sharing for humans and agents.**
+**Client-side encrypted sharing for humans and agents.**
 
 [Go 1.22+](https://go.dev)
 [Open Source](https://github.com/davidfeldi/passwd-page)
 
 ---
 
-Your agents need secrets. Pasting them into prompts gets them logged, leaked, and stored in places you don't control. passwd.page is the zero-knowledge handoff -- encrypted on your device, self-destructing after one read, and accessible from a browser, CLI, or any AI agent via MCP.
-
-## What's new (v3)
-- **QR code** on share page -- scan to open on another device.
-- **File sharing** -- drag-and-drop any file up to 1 MiB, encrypted client-side.
-- **Optional passphrase** -- second factor via PBKDF2-SHA256 (600k iters) + AES-GCM key wrapping.
-- **Secret types** -- `text`, `api_key`, `ssh_key`, `postgres_url`, `jwt`, `oauth_token`, `env_file`, `file`.
-- **Custom TTLs** -- 5m / 15m / 1h / 24h / 7d / 30d.
-- **Self-host polish** -- see [SELF_HOSTING.md](./SELF_HOSTING.md) (docker-compose / systemd unit).
+Encrypt text or a file locally and send a link with an expiry. Anyone holding the complete link can retrieve the secret while it is available. Choose a trusted recipient and delivery channel.
 
 ## Features
 
-- **Zero-knowledge** -- server never sees plaintext
 - **End-to-end encrypted** -- AES-256-GCM, client-side
 - **Burn-after-read** -- secret is atomically deleted on first retrieval
 - **TTL expiry** -- unread secrets auto-expire (5m, 15m, 1h, 24h, 7d, or 30d)
-- **Browser UI, CLI tool, MCP tool server** -- three interfaces, one protocol
-- **Single binary, self-hostable** -- Go binary with embedded frontend (~7MB)
-- **No accounts, no cookies, no tracking** -- stateless by design
+- **Browser UI, CLI tool, MCP tool server** -- choose the client that fits your workflow
+- **Single binary, self-hostable** -- Go binary with embedded frontend
+- **No accounts or session cookies** -- stateless by design
 - **Open source** -- MIT licensed
-
-## How it compares
-
-A one-time secret link / ephemeral password sharing tool, like PrivateBin or One-Time Secret -- but built for the agent era.
-
-| | passwd.page | One-Time Secret | PrivateBin |
-|---|:---:|:---:|:---:|
-| Zero-knowledge (key never hits server) | ✅ | ⚠️ optional | ✅ |
-| Burn-after-read | ✅ | ✅ | ✅ |
-| File sharing | ✅ | ⚠️ paid | ✅ |
-| CLI tool | ✅ | ⚠️ 3rd-party | ❌ |
-| MCP server for AI agents | ✅ | ❌ | ❌ |
-| Single self-hostable binary | ✅ | ❌ (Ruby/Redis) | ⚠️ (PHP) |
-| No signup | ✅ | ✅ | ✅ |
 
 ## How It Works
 
 1. **Encrypt** -- your device generates a random AES-256-GCM key and encrypts the secret.
-2. **Store** -- only the ciphertext is sent to the server. The key never leaves your device.
+2. **Store** -- the server receives encrypted data and metadata such as expiry and retrieval policy.
 3. **Share** -- you get a URL where the key lives in the fragment, which is never sent over HTTP.
 
 ```
@@ -78,7 +55,7 @@ https://passwd.page/s/abc123#kG7xR2m...
                    (per RFC 3986, fragments are client-only)
 ```
 
-The server is physically unable to decrypt your secret. Even if compromised, stored data is useless without the keys.
+A database copy contains ciphertext and metadata. The browser relies on the site to deliver trusted JavaScript, which has access to the plaintext and key. Treat complete links as credentials. Browser history, clipboard managers and chat logs may retain them.
 
 ## Architecture
 
@@ -88,7 +65,7 @@ User's machine                            Your server / passwd.page
 Claude Code / Cursor / GPT
   ↕ stdio (JSON-RPC)
 passwd-mcp (local binary)
-  ↕ HTTPS (ciphertext only)
+  ↕ HTTPS (ciphertext + metadata)
   └──────────────────────────────────────→ passwd-server
                                            (stores encrypted blobs)
 Browser
@@ -100,7 +77,7 @@ CLI
   └──────────────────────────────────────→ passwd-server
 ```
 
-**All encryption happens on the user's device.** The server only stores and serves ciphertext.
+The browser, CLI and MCP perform encryption locally.
 
 | Binary | Runs where | Purpose |
 |--------|-----------|---------|
@@ -108,7 +85,7 @@ CLI
 | `passwd-mcp` | User's machine | MCP tool server — Claude Code spawns it as a local subprocess |
 | `passwd` | User's machine | CLI client — encrypt and share from the terminal |
 
-The MCP binary is a thin local process: it encrypts locally, sends only ciphertext to the server over HTTPS, and returns a URL to the agent. Plaintext never leaves the user's machine.
+The MCP host can retain tool arguments and results. A plaintext tool exposes secret values to the host. A tool that returns a complete link grants access to that share. Local delivery returns a receipt, but other tools with access to the destination can still read the saved file.
 
 ## Quick Start
 
@@ -182,20 +159,11 @@ Not sure what to paste? Run `passwd-mcp --show-config` to print a ready-to-paste
 config block (with the absolute binary path filled in). `passwd-mcp --list-tools`
 lists the exposed tools.
 
-Then ask your agent: *"Share this API key securely"* or *"Retrieve the secret at this URL."*
+Before using MCP, configure approved file roots with `PASSWD_MCP_READ_DIR` and `PASSWD_MCP_WRITE_DIR`. Require host approval for each file transfer. Leave `PASSWD_MCP_PLAINTEXT` unset unless you explicitly want the host to see plaintext tool inputs and results. See [MCP setup](docs/mcp.md) for the available tools and permissions.
 
-The MCP server exposes three tools (all accept `type` and `ttl` params, enum-validated server-side):
+## Compatibility
 
-- **`share_secret`** -- encrypt and upload a secret, returns a one-time URL
-- **`share_file`** -- encrypt and upload a file (<= 1 MiB), returns a one-time URL
-- **`retrieve_secret`** -- fetch and decrypt a secret from a passwd.page URL
-
-## Use Cases
-
-- **Human to Human** -- share a database password with a teammate
-- **Human to Agent** -- give your AI agent the staging API key without pasting it into a prompt
-- **Agent to Human** -- CI pipeline shares deploy credentials via a self-destructing link
-- **Agent to Agent** -- service-to-service token handoff with zero trust
+Older clients may interpret file contents differently. Use the browser at both ends for legacy browser files. When a legacy file is ambiguous, the browser offers the original decrypted bytes for export. Passphrase creation is unavailable. Send the complete URL only to a trusted recipient.
 
 ## API
 
@@ -267,10 +235,12 @@ go build -o passwd-server ./cmd/passwd-server
 
 ```bash
 docker build -t passwd-page .
-docker run -p 8080:8080 passwd-page
+docker run -v passwd-data:/var/lib/passwd-page -p 127.0.0.1:8080:8080 passwd-page
 ```
 
 ### Render.com (free tier)
+
+For demonstrations only. Local SQLite data on the free plan can disappear before link expiry during restarts or redeployments. For durable hosting, follow [SELF_HOSTING.md](SELF_HOSTING.md).
 
 Fork the repo, connect it to [Render](https://render.com), and it auto-deploys from the Dockerfile. The server reads the `PORT` environment variable that Render provides.
 
@@ -315,11 +285,11 @@ passwd.page/
 
 ### Key Distribution
 
-The decryption key is placed in the URL fragment (`#`). Per [RFC 3986 Section 3.5](https://datatracker.ietf.org/doc/html/rfc3986#section-3.5), the fragment identifier is never sent to the server in HTTP requests. The server receives and stores only ciphertext -- it has no mechanism to decrypt secrets.
+The decryption key is placed in the URL fragment (`#`). Per [RFC 3986 Section 3.5](https://datatracker.ietf.org/doc/html/rfc3986#section-3.5), the fragment identifier is never sent to the server in HTTP requests. The ID and expiry are visible to the server. Legacy shares also expose their type hint.
 
 ### Burn-After-Read
 
-Implemented via atomic `DELETE...RETURNING` in SQLite. The secret is read and permanently deleted in a single transaction. There is no window where a second reader can retrieve the same secret.
+Implemented via atomic `DELETE...RETURNING` in SQLite. The one-time record is deleted from the active store before the response arrives. If delivery fails the sender may need to create a new link. Expiry and deletion do not remove client copies or backups.
 
 ### Server Hardening
 
@@ -332,7 +302,7 @@ Implemented via atomic `DELETE...RETURNING` in SQLite. The secret is read and pe
 
 ### Explicit Reveal
 
-The recipient page requires clicking a "Reveal Secret" button before decryption occurs. This prevents preview bots, link unfurlers, and crawlers from accidentally burning secrets.
+The recipient page requires clicking a "Reveal Secret" button before decryption occurs. Loading the browser page alone does not retrieve the encrypted content.
 
 ### Residual Risks
 
@@ -343,11 +313,9 @@ These are inherent to any browser-based secret sharing and are not unique to pas
 - Browser history stores full URLs including fragments
 - Screenshots and screen recording
 
-### Audit
+### Dependencies
 
-- OWASP score: 91/100 (no high-severity findings)
-- STRIDE threat model: 11 threats analyzed, all mitigated or accepted with documented rationale
-- Dependencies: 1 Go dependency (`go-sqlite3`), 0 frontend runtime dependencies
+The server uses `go-sqlite3`. The web client bundles `qrcode` for local QR generation.
 
 ## Contributing
 
