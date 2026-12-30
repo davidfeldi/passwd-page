@@ -184,7 +184,7 @@
 
 <svelte:head>
 	<title>passwd.page — Secure secret sharing for humans and agents</title>
-	<meta name="description" content="Zero-knowledge secret sharing. Send a password, API key, .env file, or any secret as an encrypted, self-destructing one-time link. End-to-end encrypted, no signup, open source. CLI, API, and MCP tool server for AI agents." />
+	<meta name="description" content="Client-side secret encryption. Send a password, API key, .env file, or any secret as an encrypted, expiring link. End-to-end encrypted, no signup, open source. CLI, API, and MCP tool server for AI agents." />
 	{@html `<script type="application/ld+json">${JSON.stringify({
 		'@context': 'https://schema.org',
 		'@graph': [
@@ -192,7 +192,7 @@
 				'@type': 'SoftwareApplication',
 				name: 'passwd.page',
 				description:
-					'Zero-knowledge secret sharing. Send a password, API key, .env file, or any secret as an encrypted, self-destructing one-time link. End-to-end encrypted, open source, with CLI, REST API, and MCP tool server for AI agents.',
+					'Client-side secret encryption. Send a password, API key, .env file, or any secret as an encrypted, expiring link. End-to-end encrypted, open source, with CLI, REST API, and MCP tool server for AI agents.',
 				url: 'https://passwd.page/',
 				applicationCategory: 'SecurityApplication',
 				operatingSystem: 'Web, Linux, macOS, Windows',
@@ -207,7 +207,7 @@
 						name: 'How do I share a password securely?',
 						acceptedAnswer: {
 							'@type': 'Answer',
-							text: 'passwd.page encrypts your secret in your browser with AES-256-GCM and gives you a one-time link. The decryption key lives only in the URL fragment, which is never sent to the server. The recipient opens the link once and the secret is destroyed.'
+							text: 'Your browser encrypts the secret locally. Share the full link including the key after #. The browser omits the fragment from the HTTP request.'
 						}
 					},
 					{
@@ -215,15 +215,15 @@
 						name: 'What is a one-time secret link?',
 						acceptedAnswer: {
 							'@type': 'Answer',
-							text: 'A one-time secret link is a URL that reveals a shared secret a single time and then self-destructs (burn after reading), so the credential cannot be read again or recovered from chat history.'
+							text: 'A one-time link allows a single retrieval. The server deletes the record before delivery completes. Recipients can retain copies.'
 						}
 					},
 					{
 						'@type': 'Question',
-						name: 'Is passwd.page really zero-knowledge?',
+						name: 'What can the server see?',
 						acceptedAnswer: {
 							'@type': 'Answer',
-							text: 'Yes. Encryption happens on your device and the decryption key never reaches the server — it stays in the URL fragment after the # per the HTTP spec. The server only ever stores opaque ciphertext, so it is mathematically unable to read your secrets. The code is open source so you can verify it.'
+							text: 'The server stores ciphertext and metadata. You trust the client code that handles the link and plaintext, including JavaScript delivered by the website.'
 						}
 					},
 					{
@@ -231,7 +231,7 @@
 						name: 'Can AI agents share secrets with passwd.page?',
 						acceptedAnswer: {
 							'@type': 'Answer',
-							text: 'Yes. passwd.page ships an MCP tool server (share_secret, share_file, retrieve_secret) plus a CLI and REST API, so agents can hand off short-lived credentials without ever pasting them into a prompt.'
+							text: 'Yes. Use the CLI or MCP. The agent host can retain links, arguments and tool results. Only share with a trusted host.'
 						}
 					}
 				]
@@ -258,9 +258,9 @@
 				</div>
 				<h1 class="reveal" style="--d: 1">The secure<br/>secret handoff<br/>for <em>humans</em><br/>and <em>agents</em></h1>
 				<p class="hero-sub reveal" style="--d: 2">
-					Your agents need secrets. Pasting them into prompts gets them logged.
-					Hardcoding them is worse. passwd.page is the zero-knowledge handoff &mdash;
-					encrypted on your device, self-destructing, open source.
+					Encrypt a password or file on your device. Send a link that expires on your schedule.
+					Choose one retrieval or allow access until expiry.
+
 				</p>
 				<div class="hero-actions reveal" style="--d: 3">
 					<a href="/share" class="btn-mint">Share a Secret</a>
@@ -273,7 +273,7 @@
 			<div class="vault reveal" style="--d: 2" data-stage={stage}>
 				<div class="vault-bar" aria-hidden="true">
 					<span class="vault-dot"></span><span class="vault-dot"></span><span class="vault-dot"></span>
-					<span class="vault-title">live &mdash; runs in this tab, nothing is sent</span>
+					<span class="vault-title">Illustration &mdash; use sample text only</span>
 				</div>
 
 				<div class="vault-row">
@@ -286,7 +286,7 @@
 							placeholder={typed || DEMO_SECRET}
 							bind:value={userInput}
 							oninput={onUserInput}
-							aria-label="Type anything to watch it encrypt — runs locally, nothing is sent"
+							aria-label="Try the local animation with sample text only"
 						/>
 						<span class="vault-typed" aria-hidden="true">{typed}<span class="caret"></span></span>
 					</div>
@@ -305,12 +305,12 @@
 					<div class="split-card split-server">
 						<span class="split-tag">server stores</span>
 						<span class="split-noise" aria-hidden="true">&#9619;&#9618;&#9617;&#9619;&#9617;&#9618;&#9619;&#9618;&#9617;&#9619;</span>
-						<span class="split-sub">opaque noise</span>
+						<span class="split-sub">ciphertext + metadata</span>
 					</div>
 					<div class="split-card split-key">
 						<span class="split-tag">you keep</span>
 						<span class="split-keytext">#{STATIC_KEY}</span>
-						<span class="split-sub">key never leaves your device</span>
+						<span class="split-sub">key travels in your link</span>
 					</div>
 				</div>
 
@@ -334,15 +334,15 @@
 				</div>
 				<div class="card sr">
 					<h3>📎 Files, not just passwords</h3>
-					<p class="card-body">Drag &amp; drop any file up to 1 MB. SSH keys, <code>.env</code> files, certs. Encrypted in your browser before it leaves.</p>
+					<p class="card-body">Drop a file up to 1 MiB. Your browser encrypts the file and its name before uploading.</p>
 				</div>
 				<div class="card sr">
-					<h3>🔐 Optional passphrase</h3>
-					<p class="card-body">Second factor for the paranoid. PBKDF2-hardened, never sent to the server. Even if the link leaks, the secret doesn't.</p>
+					<h3>🔐 Explicit reveal</h3>
+					<p class="card-body">Opening a link shows a preview screen. Your browser waits for you to choose Reveal Secret before requesting the encrypted data.</p>
 				</div>
 				<div class="card sr">
 					<h3>🏷️ Typed secrets</h3>
-					<p class="card-body">Tell the receiving agent it's an <code>api_key</code> vs a <code>postgres_url</code>. Eight types. Schema hints for the agent era.</p>
+					<p class="card-body">Add a hint such as <code>api_key</code> or <code>postgres_url</code> so recipients know what to expect.</p>
 				</div>
 				<div class="card sr">
 					<h3>⏱️ Five-minute TTLs</h3>
@@ -364,7 +364,7 @@
 			<div class="grid-2">
 				<div class="card card-problem sr">
 					<p class="card-bad">Pasting API keys into an LLM session</p>
-					<p class="card-body">Logged, stored, potentially trained on. Your secret is now someone else's data.</p>
+					<p class="card-body">Agent hosts can log tool arguments, links and responses. Choose your tools and host carefully.</p>
 				</div>
 				<div class="card card-problem sr">
 					<p class="card-bad">Slacking a .env file to a teammate</p>
@@ -386,27 +386,27 @@
 	<section class="section" id="how-it-works">
 		<div class="contain">
 			<p class="section-label sr">How it works</p>
-			<h2 class="sr">Three steps. Zero knowledge.</h2>
+			<h2 class="sr">How a one-time link works</h2>
 			<div class="steps">
 				<div class="step sr">
 					<div class="step-num">1</div>
 					<div>
 						<h3>Encrypted on your device</h3>
-						<p>AES-256-GCM encryption runs in your browser, your CLI, or your agent. The encryption key never touches our servers.</p>
+						<p>Your browser or local client encrypts the secret with AES-256-GCM. The key travels in the link after the #.</p>
 					</div>
 				</div>
 				<div class="step sr">
 					<div class="step-num">2</div>
 					<div>
-						<h3>We only store noise</h3>
-						<p>Our server stores encrypted gibberish. The decryption key lives in the URL fragment &mdash; never sent to us per the HTTP spec. Even if we get breached, your secrets are safe.</p>
+						<h3>Store encrypted data</h3>
+						<p>The server keeps encrypted content and metadata such as expiry. The browser omits the key fragment from HTTP requests.</p>
 					</div>
 				</div>
 				<div class="step sr">
 					<div class="step-num">3</div>
 					<div>
-						<h3>Read once, gone forever</h3>
-						<p>The moment the recipient retrieves the secret, it's destroyed on the server. No copies, no backups, no traces.</p>
+						<h3>Retrieve once</h3>
+						<p>The server removes the one-time record before sending the response. Delivery can fail, and recipients can keep copies.</p>
 					</div>
 				</div>
 			</div>
@@ -414,7 +414,7 @@
 				<code class="mono-label">URL structure</code>
 				<pre>passwd.page/s/&#123;id&#125;#&#123;key&#125;
               <span class="dim">^^^^^^</span>    <span class="dim">^^^^^</span>
-          <span class="dim">server sees</span>  <span class="accent-text">server NEVER sees</span></pre>
+          <span class="dim">server sees</span>  <span class="accent-text">link fragment</span></pre>
 			</div>
 		</div>
 	</section>
@@ -431,15 +431,15 @@
 				</div>
 				<div class="card sr">
 					<span class="case-label">Human &rarr; Agent</span>
-					<p class="card-body">Create a link via browser or CLI. Tell your agent "use the credentials at this URL." The agent retrieves and decrypts at runtime &mdash; the secret never enters the prompt.</p>
+					<p class="card-body">Treat the complete URL as a credential. Your agent host may retain the link, tool inputs and tool results.</p>
 				</div>
 				<div class="card sr">
 					<span class="case-label">Agent &rarr; Human</span>
-					<p class="card-body">Your agent runs <code>share_file</code> on a generated credential &mdash; encrypts it without ever reading it into context. You get a self-destructing link.</p>
+					<p class="card-body">An authorized <code>share_file</code> tool reads a file locally and returns a complete link. Share that link only with trusted people.</p>
 				</div>
 				<div class="card sr">
 					<span class="case-label">Agent &rarr; Agent</span>
-					<p class="card-body">One service hands a short-lived token to another. Encrypted, ephemeral, zero trust. The way machine-to-machine should work.</p>
+					<p class="card-body">Use a short expiry and allow each agent to handle only the credentials it needs.</p>
 				</div>
 			</div>
 		</div>
@@ -457,7 +457,7 @@
 					<div class="gs-steps">
 						<p>1. Go to <a href="/share">passwd.page/share</a></p>
 						<p>2. Paste a secret <em>or</em> drop a file</p>
-						<p>3. Pick TTL, optional passphrase</p>
+						<p>3. Pick an expiry and retrieval limit</p>
 						<p>4. Copy link or scan the QR</p>
 					</div>
 				</div>
@@ -475,12 +475,12 @@ passwd-page create "sk_live_..." --type api_key --ttl 5m
 passwd-page get "https://passwd.page/s/a3f8#kG7..."
 <span class="c-green"># sk_live_...</span>
 
-<span class="c-dim"># From a file (1 MB max)</span>
+<span class="c-dim"># From a file (1 MiB max)</span>
 passwd-page create --file .env --type env_file</pre>
 				</div>
 				<div class="card gs-card sr">
 					<h3>AI Agent</h3>
-					<p class="gs-desc">MCP tool server. The agent never sees the secret.</p>
+					<p class="gs-desc">Check which tools your agent host can access.</p>
 					<pre class="code-block"><span class="c-dim">// claude code settings.json</span>
 &#123;
   "mcpServers": &#123;
@@ -489,9 +489,9 @@ passwd-page create --file .env --type env_file</pre>
     &#125;
   &#125;
 &#125;</pre>
-					<p class="gs-hint"><strong>share_secret</strong> &mdash; hand the agent a plaintext value, get back a link.<br/>
-					<strong>share_file</strong> &mdash; "Encrypt my .env" &rarr; agent reads the path, never the contents.<br/>
-					<strong>retrieve_secret</strong> &mdash; agent fetches + decrypts at runtime. Returns the <code>type</code> so it knows the schema.</p>
+					<p class="gs-hint"><strong>Local delivery</strong> saves a file with a receipt. Other tools with file access may still read it.<br/>
+					<strong>File sharing</strong> gives the agent a complete working link.<br/>
+					<strong>Plaintext tools</strong> expose secret inputs or results to the agent host.</p>
 				</div>
 			</div>
 		</div>
@@ -504,12 +504,12 @@ passwd-page create --file .env --type env_file</pre>
 			<h2 class="sr">Built different.</h2>
 			<div class="grid-2">
 				<div class="card sr">
-					<h3>Truly zero knowledge</h3>
-					<p class="card-body">Not "trust us" zero knowledge. Mathematically impossible for us to read your secrets. Open source &mdash; verify it yourself.</p>
+					<h3>Open client code</h3>
+					<p class="card-body">Review the code that handles your key and plaintext. Browser users rely on the JavaScript delivered by the website.</p>
 				</div>
 				<div class="card sr">
 					<h3>Single binary. Self-hostable.</h3>
-					<p class="card-body">One Go binary, embeds the entire frontend. <code>docker run passwd-page</code> and you own your infrastructure. No external dependencies.</p>
+					<p class="card-body">The Go binary embeds the frontend. Use a persistent volume for SQLite to keep unread links across restarts.</p>
 				</div>
 				<div class="card sr">
 					<h3>Built for automation</h3>
@@ -531,23 +531,23 @@ passwd-page create --file .env --type env_file</pre>
 			<div class="faq-list">
 				<div class="faq-item sr">
 					<h3>How do I share a password securely?</h3>
-					<p>Paste it, get a link, send the link. passwd.page encrypts the password in your browser with AES-256-GCM and hands you a <strong>one-time secret link</strong>. The decryption key lives only in the URL fragment and is never sent to the server. The recipient opens it once and the secret self-destructs.</p>
+					<p>Your browser encrypts the secret with AES-256-GCM. Share the full link including the key after # with a trusted recipient.</p>
 				</div>
 				<div class="faq-item sr">
 					<h3>What is a one-time secret link?</h3>
-					<p>A URL that reveals a shared secret a single time, then burns after reading. No copies in Slack, no plaintext in email, nothing left to leak from chat history. Perfect for ephemeral secret sharing &mdash; temporary passwords, API keys, database URLs.</p>
+					<p>It permits one retrieval. The server removes its copy before delivery finishes. Keep the result open until you save what you need.</p>
 				</div>
 				<div class="faq-item sr">
-					<h3>Is it really zero-knowledge?</h3>
-					<p>Yes. Encryption runs on your device and the key never reaches our servers. We only store opaque ciphertext, so we are mathematically unable to read your secrets &mdash; even under subpoena or breach. It's open source, so you can verify it yourself.</p>
+					<h3>What can the server see?</h3>
+					<p>The server stores ciphertext and metadata such as expiry. With the browser client, you trust the website to deliver the JavaScript that handles your key and plaintext.</p>
 				</div>
 				<div class="faq-item sr">
 					<h3>Can AI agents share secrets with it?</h3>
-					<p>Yes. An MCP tool server (<code>share_secret</code>, <code>share_file</code>, <code>retrieve_secret</code>), a CLI, and a REST API let agents hand off short-lived credentials without ever pasting them into a prompt.</p>
+					<p>Yes. Use the CLI or MCP with a trusted host. Treat complete links, tool arguments and responses as sensitive data.</p>
 				</div>
 				<div class="faq-item sr">
 					<h3>How is this different from emailing a password?</h3>
-					<p>Email and chat keep secrets in plaintext forever, searchable and accessible to admins and compliance tools. passwd.page secrets are end-to-end encrypted, expire on a timer (5 minutes to 30 days), and can self-destruct on first read.</p>
+					<p>Mail and chat services can retain your messages. A shared link limits retrieval to a time window or one read. Anyone holding the complete link may use it during that window.</p>
 				</div>
 			</div>
 		</div>
@@ -1122,7 +1122,7 @@ passwd-page create --file .env --type env_file</pre>
 		margin: 0 0 6px 0;
 	}
 
-	.card code, .faq-item code {
+	.card code {
 		font-family: var(--font-mono);
 		font-size: 13px;
 		background: rgba(255, 255, 255, 0.06);
@@ -1297,7 +1297,6 @@ passwd-page create --file .env --type env_file</pre>
 		margin: 0;
 	}
 
-	.faq-item strong { color: var(--ink); }
 
 	/* ── CTA ── */
 	.section-cta {
