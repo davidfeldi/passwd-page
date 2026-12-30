@@ -5,9 +5,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"mime"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -32,24 +34,6 @@ var allowedTypes = map[string]struct{}{
 func isValidType(t string) bool {
 	_, ok := allowedTypes[t]
 	return ok
-}
-
-// Metrics returns anonymous usage counters.
-// Protected by METRICS_TOKEN env var — if set, requires ?token=<value> to access.
-func Metrics(store storage.Store) http.Handler {
-	token := os.Getenv("METRICS_TOKEN")
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if token != "" && r.URL.Query().Get("token") != token {
-			writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid or missing token")
-			return
-		}
-		stats, err := store.Stats(r.Context())
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal", "Failed to get metrics")
-			return
-		}
-		writeJSON(w, http.StatusOK, stats)
-	})
 }
 
 // errorResponse represents a structured API error.
@@ -128,6 +112,31 @@ func parseExpiresIn(s string) (time.Duration, bool) {
 	return 0, false
 }
 
+// decodeJSON requires one complete document. A second read checks trailing
+// bytes and ensures the size limit also applies to chunked requests.
+func decodeJSON(w http.ResponseWriter, r *http.Request, dest any) bool {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Expected application/json")
+		return false
+	}
+	decoder := json.NewDecoder(r.Body)
+	err = decoder.Decode(dest)
+	if err == nil {
+		err = decoder.Decode(new(json.RawMessage))
+		if err == io.EOF {
+			return true
+		}
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeError(w, http.StatusRequestEntityTooLarge, "body_too_large", "Request body too large")
+	} else {
+		writeError(w, http.StatusBadRequest, "invalid_request", "Expected a single JSON document")
+	}
+	return false
+}
+
 // CreateSecret returns an http.HandlerFunc for POST /api/secrets.
 func CreateSecret(store storage.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -137,8 +146,7 @@ func CreateSecret(store storage.Store) http.HandlerFunc {
 		}
 
 		var req createRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_request", "Invalid JSON body")
+		if !decodeJSON(w, r, &req) {
 			return
 		}
 
@@ -163,7 +171,7 @@ func CreateSecret(store storage.Store) http.HandlerFunc {
 		}
 
 		if len(decoded) > maxCiphertextDecoded {
-			writeError(w, http.StatusBadRequest, "ciphertext_too_large",
+			writeError(w, http.StatusRequestEntityTooLarge, "ciphertext_too_large",
 				fmt.Sprintf("Ciphertext exceeds maximum size of %d bytes", maxCiphertextDecoded))
 			return
 		}
@@ -246,7 +254,7 @@ func GetSecret(store storage.Store) http.HandlerFunc {
 		// Timing side-channels are not exploitable here — an attacker cannot
 		// meaningfully narrow the search space via response-time observations.
 
-		secret, err := store.Get(r.Context(), id)
+		secret, err := store.Get(r.Context(), strings.ToLower(id))
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve secret")
 			return

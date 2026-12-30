@@ -108,7 +108,7 @@ func TestCreateSecret_InvalidInput(t *testing.T) {
 		{
 			name:       "ciphertext too large",
 			body:       `{"ciphertext":"` + base64.RawURLEncoding.EncodeToString(make([]byte, (1536*1024)+1)) + `","expiresIn":"1h","burnAfterRead":true}`,
-			wantStatus: http.StatusBadRequest,
+			wantStatus: http.StatusRequestEntityTooLarge,
 			wantCode:   "ciphertext_too_large",
 		},
 		{
@@ -262,7 +262,7 @@ func TestCreateSecret_LargeCiphertext(t *testing.T) {
 // TestMaxBodySize_RejectsOversized verifies that request bodies larger than
 // 2 MiB are rejected by the MaxBodySize middleware.
 func TestMaxBodySize_RejectsOversized(t *testing.T) {
-	const limit = 2 * 1024 * 1024 // 2 MiB — must match server.go
+	const limit = 2 * 1024 * 1024 // 2 MiB — must match production
 	store := newTestStore(t)
 	// Chain MaxBodySize around CreateSecret to mirror production.
 	handler := MaxBodySize(limit)(CreateSecret(store))
@@ -281,10 +281,8 @@ func TestMaxBodySize_RejectsOversized(t *testing.T) {
 
 	handler.ServeHTTP(w, req)
 
-	// http.MaxBytesReader causes json.Decode to fail, which our handler
-	// returns as 400 invalid_request. Accept 400 or 413 as valid rejection.
-	if w.Code != http.StatusBadRequest && w.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("expected 400 or 413 for oversized body, got %d: %s", w.Code, w.Body.String())
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413, got %d: %s", w.Code, w.Body.String())
 	}
 }
 
