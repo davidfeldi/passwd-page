@@ -196,6 +196,8 @@ before this update do not have receipts.
 
 ## Compatibility
 
+Upgrading from v3.0.3 or earlier? Read the [v4.0.0 migration notes](docs/releases/v4.0.0.md) before switching clients.
+
 | Link | Create and receive | How to use it |
 |---|---|---|
 | Ordinary v3 | Browser, CLI and MCP | Default for new shares. Upgrade readers first. |
