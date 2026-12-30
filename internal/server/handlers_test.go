@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/davidfeldi/passwd-page/internal/protocol"
 	"github.com/davidfeldi/passwd-page/internal/storage"
 )
 
@@ -44,7 +45,7 @@ func TestCreateSecret_Success(t *testing.T) {
 		t.Fatalf("expected status 201, got %d: %s", w.Code, w.Body.String())
 	}
 
-	var resp createResponse
+	var resp protocol.CreateResponse
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
@@ -183,7 +184,7 @@ func TestGetSecret_Success(t *testing.T) {
 		t.Fatalf("create failed: status %d: %s", w.Code, w.Body.String())
 	}
 
-	var created createResponse
+	var created protocol.CreateResponse
 	json.NewDecoder(w.Body).Decode(&created)
 
 	// Now retrieve it.
@@ -196,7 +197,7 @@ func TestGetSecret_Success(t *testing.T) {
 		t.Fatalf("expected status 200, got %d: %s", w.Code, w.Body.String())
 	}
 
-	var resp getResponse
+	var resp protocol.GetResponse
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
@@ -305,7 +306,7 @@ func TestCreateAndGetSecret_TypeRoundtrip(t *testing.T) {
 		t.Fatalf("create failed: status %d: %s", w.Code, w.Body.String())
 	}
 
-	var created createResponse
+	var created protocol.CreateResponse
 	if err := json.NewDecoder(w.Body).Decode(&created); err != nil {
 		t.Fatalf("decode create: %v", err)
 	}
@@ -320,7 +321,7 @@ func TestCreateAndGetSecret_TypeRoundtrip(t *testing.T) {
 		t.Fatalf("get failed: status %d: %s", w.Code, w.Body.String())
 	}
 
-	var resp getResponse
+	var resp protocol.GetResponse
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode get: %v", err)
 	}
@@ -378,7 +379,7 @@ func TestCreateSecret_DefaultType(t *testing.T) {
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create failed: status %d: %s", w.Code, w.Body.String())
 	}
-	var created createResponse
+	var created protocol.CreateResponse
 	json.NewDecoder(w.Body).Decode(&created)
 
 	getHandler := GetSecret(store)
@@ -388,7 +389,7 @@ func TestCreateSecret_DefaultType(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("get failed: status %d: %s", w.Code, w.Body.String())
 	}
-	var resp getResponse
+	var resp protocol.GetResponse
 	json.NewDecoder(w.Body).Decode(&resp)
 	if resp.Type != "text" {
 		t.Errorf("expected default type 'text', got %q", resp.Type)

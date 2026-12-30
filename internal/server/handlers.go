@@ -12,28 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/davidfeldi/passwd-page/internal/protocol"
 	"github.com/davidfeldi/passwd-page/internal/storage"
 )
-
-const maxCiphertextDecoded = 1536 * 1024 // 1.5 MiB (accommodates 1 MiB file + envelope overhead)
-
-// allowedTypes is the set of valid secret `type` values. Clients may omit
-// the field (defaults to "text") but may not supply any other value.
-var allowedTypes = map[string]struct{}{
-	"text":         {},
-	"file":         {},
-	"postgres_url": {},
-	"api_key":      {},
-	"ssh_key":      {},
-	"env_file":     {},
-	"jwt":          {},
-	"oauth_token":  {},
-}
-
-func isValidType(t string) bool {
-	_, ok := allowedTypes[t]
-	return ok
-}
 
 // errorResponse represents a structured API error.
 type errorResponse struct {
@@ -43,27 +24,6 @@ type errorResponse struct {
 type errorDetail struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
-}
-
-// createRequest is the JSON body for POST /api/secrets.
-type createRequest struct {
-	Ciphertext    string `json:"ciphertext"`
-	ExpiresIn     string `json:"expiresIn"`
-	BurnAfterRead *bool  `json:"burnAfterRead"`
-	Type          string `json:"type,omitempty"`
-}
-
-// createResponse is the JSON response for a successful secret creation.
-type createResponse struct {
-	ID        string `json:"id"`
-	ExpiresAt string `json:"expiresAt"`
-}
-
-// getResponse is the JSON response for a successful secret retrieval.
-type getResponse struct {
-	Ciphertext    string `json:"ciphertext"`
-	BurnAfterRead bool   `json:"burnAfterRead"`
-	Type          string `json:"type,omitempty"`
 }
 
 // healthResponse is the JSON response for the health check endpoint.
@@ -83,32 +43,6 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, errorResponse{
 		Error: errorDetail{Code: code, Message: message},
 	})
-}
-
-// allowedExpiresIn is the ordered enum of accepted TTL values for the
-// `expiresIn` field. Arbitrary durations are rejected.
-var allowedExpiresIn = []string{"5m", "15m", "1h", "24h", "7d", "30d"}
-
-// parseExpiresIn converts an expiresIn string to a duration.
-// Only values in allowedExpiresIn are accepted; everything else is rejected.
-func parseExpiresIn(s string) (time.Duration, bool) {
-	for _, v := range allowedExpiresIn {
-		if v == s {
-			// "30d" isn't understood by time.ParseDuration; handle it explicitly.
-			if s == "30d" {
-				return 30 * 24 * time.Hour, true
-			}
-			if s == "7d" {
-				return 7 * 24 * time.Hour, true
-			}
-			d, err := time.ParseDuration(s)
-			if err != nil {
-				return 0, false
-			}
-			return d, true
-		}
-	}
-	return 0, false
 }
 
 // decodeJSON requires one complete document. A second read checks trailing
@@ -147,7 +81,7 @@ func CreateSecret(store storage.Store) http.HandlerFunc {
 			return
 		}
 
-		var req createRequest
+		var req protocol.CreateRequest
 		if !decodeJSON(w, r, &req, false) {
 			return
 		}
@@ -156,7 +90,7 @@ func CreateSecret(store storage.Store) http.HandlerFunc {
 	}
 }
 
-func saveShare(w http.ResponseWriter, r *http.Request, store storage.Store, req createRequest, format storage.ShareFormat) {
+func saveShare(w http.ResponseWriter, r *http.Request, store storage.Store, req protocol.CreateRequest, format storage.ShareFormat) {
 	// Validate ciphertext is present.
 	if req.Ciphertext == "" {
 		writeError(w, http.StatusBadRequest, "invalid_request", "Field 'ciphertext' is required")
@@ -178,9 +112,9 @@ func saveShare(w http.ResponseWriter, r *http.Request, store storage.Store, req 
 		return
 	}
 
-	if len(decoded) > maxCiphertextDecoded {
+	if len(decoded) > protocol.MaxCiphertextBytes {
 		writeError(w, http.StatusRequestEntityTooLarge, "ciphertext_too_large",
-			fmt.Sprintf("Ciphertext exceeds maximum size of %d bytes", maxCiphertextDecoded))
+			fmt.Sprintf("Ciphertext exceeds maximum size of %d bytes", protocol.MaxCiphertextBytes))
 		return
 	}
 
@@ -189,9 +123,9 @@ func saveShare(w http.ResponseWriter, r *http.Request, store storage.Store, req 
 		writeError(w, http.StatusBadRequest, "invalid_request", "Field 'expiresIn' is required")
 		return
 	}
-	duration, ok := parseExpiresIn(req.ExpiresIn)
+	duration, ok := protocol.ParseTTL(req.ExpiresIn)
 	if !ok {
-		writeError(w, http.StatusBadRequest, "invalid_expiry", "expiresIn must be one of: 5m, 15m, 1h, 24h, 7d, 30d")
+		writeError(w, http.StatusBadRequest, "invalid_expiry", "expiresIn must be one of: "+strings.Join(protocol.TTLs, ", "))
 		return
 	}
 
@@ -206,9 +140,9 @@ func saveShare(w http.ResponseWriter, r *http.Request, store storage.Store, req 
 	if secretType == "" {
 		secretType = "text"
 	}
-	if !isValidType(secretType) {
+	if !protocol.ValidType(secretType) {
 		writeError(w, http.StatusBadRequest, "invalid_type",
-			"Field 'type' must be one of: text, file, postgres_url, api_key, ssh_key, env_file, jwt, oauth_token")
+			"Field 'type' must be one of: "+strings.Join(protocol.Types, ", "))
 		return
 	}
 
@@ -226,7 +160,7 @@ func saveShare(w http.ResponseWriter, r *http.Request, store storage.Store, req 
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, createResponse{
+	writeJSON(w, http.StatusCreated, protocol.CreateResponse{
 		ID:        id,
 		ExpiresAt: expiresAt.UTC().Format(time.RFC3339),
 	})
@@ -281,7 +215,7 @@ func retrieveShare(w http.ResponseWriter, r *http.Request, store storage.Store, 
 		}
 	}
 
-	writeJSON(w, http.StatusOK, getResponse{
+	writeJSON(w, http.StatusOK, protocol.GetResponse{
 		Ciphertext:    base64.RawURLEncoding.EncodeToString(secret.Ciphertext),
 		BurnAfterRead: secret.BurnAfterRead,
 		Type:          secretType,
