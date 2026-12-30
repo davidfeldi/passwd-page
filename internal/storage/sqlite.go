@@ -39,11 +39,14 @@ const (
 
 	insertSQL = `INSERT INTO secrets (id, ciphertext, burn_after_read, expires_at, created_at, type, revoke_digest) VALUES (?, ?, ?, ?, ?, ?, ?)`
 
-	revokeSQL = `DELETE FROM secrets WHERE id = ? AND revoke_digest = ? AND expires_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
+	// Evaluate expiry after waiting for a connection and the SQLite write lock.
+	liveSQL = `expires_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
 
-	getBurnSQL = `DELETE FROM secrets WHERE id = ? AND burn_after_read = 1 AND expires_at > ? RETURNING id, ciphertext, burn_after_read, expires_at, created_at, views, COALESCE(type, '')`
+	revokeSQL = `DELETE FROM secrets WHERE id = ? AND revoke_digest = ? AND ` + liveSQL
 
-	getNormalSQL = `UPDATE secrets SET views = views + 1 WHERE id = ? AND burn_after_read = 0 AND expires_at > ? RETURNING id, ciphertext, burn_after_read, expires_at, created_at, views, COALESCE(type, '')`
+	returnSecretSQL = ` RETURNING id, ciphertext, burn_after_read, expires_at, created_at, views, COALESCE(type, '')`
+	getBurnSQL      = `DELETE FROM secrets WHERE id = ? AND burn_after_read = 1 AND ` + liveSQL + returnSecretSQL
+	getNormalSQL    = `UPDATE secrets SET views = views + 1 WHERE id = ? AND burn_after_read = 0 AND ` + liveSQL + returnSecretSQL
 
 	deleteSQL = `DELETE FROM secrets WHERE id = ?`
 
@@ -64,7 +67,8 @@ type SQLiteStore struct {
 // NewSQLiteStore creates a new SQLite-backed store.
 // The database file is created if it does not exist.
 func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
-	db, err := sql.Open("sqlite3", dbPath+"?_journal_mode=WAL&_busy_timeout=5000&_synchronous=NORMAL&_foreign_keys=ON&cache=shared")
+	// Sync each commit before acknowledging a burn or cancellation.
+	db, err := sql.Open("sqlite3", dbPath+"?_journal_mode=WAL&_busy_timeout=5000&_synchronous=FULL&_foreign_keys=ON&cache=shared")
 	if err != nil {
 		return nil, fmt.Errorf("open db: %w", err)
 	}
@@ -209,10 +213,8 @@ func scanSecret(row *sql.Row) (*Secret, error) {
 // For normal secrets, the view counter is incremented.
 // Returns (nil, nil) if the secret does not exist or has expired.
 func (s *SQLiteStore) Get(ctx context.Context, id string) (*Secret, error) {
-	now := time.Now().UTC().Format(time.RFC3339)
-
 	// Try burn-after-read first (DELETE ... RETURNING)
-	sec, err := scanSecret(s.stmtBurn.QueryRowContext(ctx, id, now))
+	sec, err := scanSecret(s.stmtBurn.QueryRowContext(ctx, id))
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +224,7 @@ func (s *SQLiteStore) Get(ctx context.Context, id string) (*Secret, error) {
 	}
 
 	// Try normal get (UPDATE ... RETURNING)
-	sec, err = scanSecret(s.stmtNormal.QueryRowContext(ctx, id, now))
+	sec, err = scanSecret(s.stmtNormal.QueryRowContext(ctx, id))
 	if err != nil {
 		return nil, err
 	}
@@ -288,7 +290,7 @@ func (s *SQLiteStore) Stats(ctx context.Context) (*Stats, error) {
 	stats := &Stats{}
 
 	// Active secrets count
-	row := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM secrets WHERE expires_at > ?`, time.Now().UTC().Format(time.RFC3339))
+	row := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM secrets WHERE `+liveSQL)
 	if err := row.Scan(&stats.ActiveSecrets); err != nil {
 		return nil, fmt.Errorf("count active: %w", err)
 	}
