@@ -2,7 +2,8 @@
 	import { onMount } from 'svelte';
 	import PassphraseField from '$lib/sharing/PassphraseField.svelte';
 	import { validPassphrase } from '$lib/sharing/protected';
-	import { canCreateProtected, EXPIRIES, TYPES, type SecretType } from '$lib/api';
+	import ReceiptControls from '$lib/sharing/ReceiptControls.svelte';
+	import { canCreateProtected, EXPIRIES, TYPES, type Receipt, type SecretType } from '$lib/api';
 	import { createShare, createErrorMessage } from '$lib/sharing';
 	import { formatBytes, MAX_FILE_BYTES } from '$lib/sharing/files';
 	import QRCode from 'qrcode';
@@ -43,6 +44,8 @@
 	let resultExpiresAt = $state('');
 	let copied = $state(false);
 	let qrSvg = $state('');
+	let receipt = $state<Receipt>();
+	let revoked = $state(false);
 
 	const burnLabel = $derived(burnAfterRead ? 'once' : 'until expiry');
 
@@ -106,6 +109,7 @@
 			if (controller.signal.aborted) return;
 			resultUrl = window.location.origin + result.path;
 			resultExpiresAt = result.expiresAt;
+			receipt = result.receipt;
 			clearPassphrase();
 			secret = '';
 			selectedFile = null;
@@ -138,6 +142,8 @@
 		secret = '';
 		selectedFile = null;
 		resultUrl = '';
+		receipt = undefined;
+		revoked = false;
 		legacy = false;
 		protectedLink = false;
 		clearPassphrase();
@@ -147,8 +153,15 @@
 		qrSvg = '';
 	}
 
+	function onrevoked() {
+		// Importing a receipt should leave an unrelated draft intact.
+		if (resultUrl) clearSender();
+		revoked = true;
+	}
+
 	function resetForm() {
-		clearSender();
+		if (revoked) revoked = false;
+		else clearSender();
 		requestAnimationFrame(() => {
 			if (mode === 'text') document.getElementById('secret-input')?.focus();
 		});
@@ -184,10 +197,15 @@
 				</svg>
 				<span class="brand-name">passwd.page</span>
 			</div>
-			<p class="subtitle">Share a secret</p>
+			<h1 class="subtitle" aria-live="polite">{revoked ? 'Link revoked' : resultUrl ? 'Link ready' : 'Share a secret'}</h1>
 		</header>
 
-		{#if !resultUrl}
+		{#if revoked}
+			<div class="result-card" role="status">
+				<p class="result-info">Future retrievals have stopped. Copies already saved or in transit may still exist.</p>
+				<button type="button" class="btn-reset" onclick={resetForm}>Create another</button>
+			</div>
+		{:else if !resultUrl}
 			<form onsubmit={(e) => { e.preventDefault(); handleCreate(); }}>
 				<div class="tabs" role="tablist" aria-label="Secret type">
 					<button
@@ -345,8 +363,9 @@
 					{/if}
 				</button>
 			</form>
+			<ReceiptControls disabled={loading} {onrevoked} />
 		{:else}
-			<div class="result" role="status">
+			<div class="result">
 				<div class="result-card">
 					<label for="result-url" class="sr-only">Secret link</label>
 					<input
@@ -385,6 +404,12 @@
 						Anyone with the link can retrieve the secret <strong>{burnLabel}</strong>.
 					{/if}
 				</p>
+
+				{#if receipt}
+					<ReceiptControls {receipt} {onrevoked} />
+				{:else}
+					<p class="result-info">No cancellation receipt is available for this link.</p>
+				{/if}
 
 				<button type="button" class="btn-reset" onclick={resetForm}>
 					Create another
@@ -848,6 +873,7 @@
 		font-weight: 500;
 		cursor: pointer;
 		padding: 0.4rem 0;
+		min-height: 44px;
 	}
 
 	.btn-reset:hover { color: var(--mint-deep); }

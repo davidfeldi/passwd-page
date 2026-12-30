@@ -1,4 +1,4 @@
-// The HTTP layer receives the public identifier and opaque ciphertext only.
+// Sender grants only travel in the creation response and the revocation header.
 export const TYPES = {
 	text: 'text',
 	file: 'file',
@@ -52,19 +52,52 @@ export class ApiError extends Error {
 }
 
 async function request(path: string, options: RequestInit) {
-	const res = await fetch(path, { ...options, cache: 'no-store', redirect: 'error' });
+	const res = await fetch(path, { ...options, mode: 'same-origin', cache: 'no-store', redirect: 'error' });
 	if (!res.ok) {
 		const body = await res.json().catch(() => null);
 		const code = body?.error?.code;
 		throw new ApiError(res.status, knownErrorCodes.has(code) ? code : undefined);
 	}
-	return res.json();
+	return res;
+}
+
+async function requestJSON(path: string, options: RequestInit) {
+	return (await request(path, options)).json();
+}
+
+export interface Receipt {
+	version: 1;
+	origin: string;
+	id: string;
+	token: string;
+}
+
+// 32 bytes produce 42 full base64url digits and one with two zero pad bits.
+function isToken(value: unknown): value is string {
+	return typeof value === 'string' && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value);
+}
+
+export function isReceipt(value: unknown): value is Receipt {
+	if (!value || typeof value !== 'object' || Object.keys(value).length !== 4) return false;
+	const receipt = value as Partial<Receipt>;
+	return receipt.version === 1 && receipt.origin === location.origin &&
+		typeof receipt.id === 'string' && (IDs.v3.test(receipt.id) || IDs.v3p.test(receipt.id)) &&
+		isToken(receipt.token);
+}
+
+export async function revokeSecret(receipt: Receipt, signal?: AbortSignal) {
+	if (!isReceipt(receipt)) throw new Error('Invalid receipt');
+	const route = IDs.v3.test(receipt.id) ? routes.v3 : routes.v3p;
+	const response = await request(`${route}/${receipt.id}/revoke`, {
+		method: 'POST', headers: { Authorization: `Bearer ${receipt.token}` }, signal
+	});
+	if (response.status !== 204) throw new Error('Unexpected revocation response');
 }
 
 // A missing capability disables new protected links only. Reading is always available.
 export async function canCreateProtected(): Promise<boolean> {
 	try {
-		const capabilities = await request('/api/capabilities', { method: 'GET' });
+		const capabilities = await requestJSON('/api/capabilities', { method: 'GET' });
 		return capabilities?.protectedCreation === true;
 	} catch {
 		return false;
@@ -76,14 +109,14 @@ export async function createSecret(
 	{ version, expiresIn, burnAfterRead }: ShareOptions,
 	legacyType?: SecretType,
 	signal?: AbortSignal
-): Promise<{ id: string; expiresAt: string }> {
+): Promise<{ id: string; expiresAt: string; receipt?: Receipt }> {
 	const body = JSON.stringify({
 		ciphertext, expiresIn, burnAfterRead,
 		type: version === 'legacy' ? legacyType : undefined
 	});
 	// All fields are ASCII. The body budget also bounds decoded ciphertext to 1.5 MiB.
 	if (body.length > 2 * 1024 * 1024) throw new ApiError(413);
-	const result = await request(routes[version], {
+	const result = await requestJSON(routes[version], {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
 		signal, body
@@ -92,7 +125,11 @@ export async function createSecret(
 		typeof result.expiresAt !== 'string' || !Number.isFinite(Date.parse(result.expiresAt))) {
 		throw new Error('Invalid creation response');
 	}
-	return { id: result.id, expiresAt: result.expiresAt };
+	const { id, expiresAt, revokeToken } = result;
+	const receipt = version !== 'legacy' && isToken(revokeToken)
+		? { version: 1 as const, origin: location.origin, id, token: revokeToken }
+		: undefined;
+	return { id, expiresAt, receipt };
 }
 
 export async function getSecret(version: Version, id: string): Promise<{
@@ -103,8 +140,8 @@ export async function getSecret(version: Version, id: string): Promise<{
 	if (!IDs[version].test(id)) throw new Error('Invalid ID');
 	const path = `${routes[version]}/${id}`;
 	const raw = version === 'legacy'
-		? await request(path, { method: 'GET' })
-		: await request(`${path}/consume`, { method: 'POST' });
+		? await requestJSON(path, { method: 'GET' })
+		: await requestJSON(`${path}/consume`, { method: 'POST' });
 	if (typeof raw?.ciphertext !== 'string' || typeof raw.burnAfterRead !== 'boolean') {
 		throw new Error('Invalid retrieval response');
 	}
