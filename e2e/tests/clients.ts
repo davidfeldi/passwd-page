@@ -8,12 +8,12 @@ export type Client = 'browser' | 'cli' | 'mcp';
 export interface Sample { name: string; bytes: Buffer; text?: boolean }
 
 // Never inherit a real server, home directory or MCP permissions.
-export function clients(origin: string, dir: string) {
+export function clients(origin: string, dir: string, receipts?: string, approver = '/usr/bin/true') {
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error('Test requires a loopback server');
   const env = {
     PASSWD_SERVER: origin,
     PASSWD_MCP_READ_DIR: dir, PASSWD_MCP_WRITE_DIR: dir,
-    PASSWD_MCP_APPROVER: '/usr/bin/true',
+    PASSWD_MCP_APPROVER: approver, PASSWD_MCP_RECEIPT_DIR: receipts,
     PASSWD_MCP_PLAINTEXT: 'true',
   };
   function cli(args: string[], input = Buffer.alloc(0), ok = true) {
