@@ -78,7 +78,7 @@
 				mode === 'file' && selectedFile
 					? { kind: 'file', file: selectedFile }
 					: { kind: 'text', text: secret, type: secretType },
-				{ version: legacy || mode === 'file' ? 'legacy' : 'v3', expiresIn, burnAfterRead }
+				{ version: legacy ? 'legacy' : 'v3', expiresIn, burnAfterRead }
 			);
 			resultUrl = window.location.origin + result.path;
 			resultExpiresAt = result.expiresAt;
@@ -250,14 +250,15 @@
 					</div>
 				</div>
 
-				{#if mode === 'text'}
-					<label class="toggle-label">
-						<input type="checkbox" bind:checked={legacy} disabled={loading} />
-						Create a legacy link for older clients
-					</label>
-					{#if legacy}
-						<p class="result-info">Legacy links send the type hint to the server.</p>
-					{/if}
+				<label class="toggle-label">
+					<input type="checkbox" bind:checked={legacy} disabled={loading} />
+					Create a legacy link for older clients
+				</label>
+				{#if legacy}
+					<p class="result-info">
+						Legacy links send the type hint to the server.
+						{#if mode === 'file'}Open this file in a browser for a compatible download.{/if}
+					</p>
 				{/if}
 				<p class="result-info">Anyone with the full link can retrieve this secret {burnLabel}.</p>
 

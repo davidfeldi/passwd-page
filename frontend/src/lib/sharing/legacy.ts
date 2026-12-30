@@ -19,7 +19,7 @@ export function readLegacy(bytes: ArrayBuffer, type: SecretType): Payload {
 		try {
 			const obj = JSON.parse(text);
 			if (obj?.kind === 'file') {
-				return { kind: 'file', file: parseFile(obj), type, original: bytes };
+				return { kind: 'file', file: parseFile(obj, true), type, original: bytes };
 			}
 		} catch {
 			// Legacy raw files can contain arbitrary text, including invalid JSON.
