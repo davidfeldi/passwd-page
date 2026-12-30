@@ -25,6 +25,7 @@ var (
 	ErrWritesDisabled     = errors.New("new links are paused on this server")
 	ErrStorageUnavailable = errors.New("server storage unavailable")
 	ErrInvalidRequest     = errors.New("invalid request")
+	ErrInvalidGrant       = errors.New("invalid cancellation grant")
 	ErrInvalidTTL         = errors.New("invalid TTL")
 	ErrInvalidType        = errors.New("invalid secret type")
 	ErrMediaType          = errors.New("unsupported media type")
@@ -73,9 +74,19 @@ func (c *Client) create(ctx context.Context, path string, input protocol.CreateR
 	if err != nil {
 		return protocol.CreateResponse{}, err
 	}
-	var result protocol.CreateResponse
-	err = c.request(ctx, http.MethodPost, path, body, "", &result)
-	return result, err
+	// Decode the optional grant separately. An unusable grant must not
+	// discard a valid recipient link after a successful upload.
+	var result struct {
+		protocol.CreateResponse
+		Token json.RawMessage `json:"revokeToken"`
+	}
+	if err := c.request(ctx, http.MethodPost, path, body, "", &result); err != nil {
+		return protocol.CreateResponse{}, err
+	}
+	if len(result.Token) != 0 {
+		_ = json.Unmarshal(result.Token, &result.RevokeToken)
+	}
+	return result.CreateResponse, nil
 }
 
 func (c *Client) GetSecret(ctx context.Context, id string) (string, bool, error) {
@@ -114,10 +125,10 @@ func (c *Client) Revoke(ctx context.Context, id, token string) error {
 	case protocol.ValidID(id, protocol.Protected):
 		version = "v3p"
 	default:
-		return ErrInvalidRequest
+		return ErrInvalidGrant
 	}
 	if !protocol.ValidRevokeToken(token) {
-		return ErrInvalidRequest
+		return ErrInvalidGrant
 	}
 	return c.request(ctx, http.MethodPost, "/api/"+version+"/secrets/"+id+"/revoke", nil, token, nil)
 }

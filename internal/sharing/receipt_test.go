@@ -76,14 +76,19 @@ func TestRevokeResponse(t *testing.T) {
 		status int
 		want   error
 	}{
-		{200, client.ErrInvalidResponse}, {404, client.ErrNotFound}, {429, client.ErrRateLimited}, {307, client.ErrServerError}, {503, client.ErrServerError},
+		{200, client.ErrInvalidResponse},
+		{307, client.ErrServerError},
+		{400, client.ErrInvalidRequest},
+		{404, client.ErrNotFound},
+		{429, client.ErrRateLimited},
+		{503, client.ErrServerError},
 	} {
 		var calls atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls.Add(1)
 			w.Header().Set("Location", "/elsewhere")
 			w.WriteHeader(tc.status)
-			io.WriteString(w, token)
+			fmt.Fprintf(w, `{"error":{"code":"invalid_request","message":%q}}`, token)
 		}))
 		body := fmt.Sprintf(`{"version":1,"origin":%q,"id":%q,"token":%q}`, srv.URL, id, token)
 		err := Revoke(context.Background(), strings.NewReader(body), srv.URL)

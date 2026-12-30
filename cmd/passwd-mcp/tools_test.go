@@ -158,3 +158,26 @@ func TestReceiptDirectoryIsolation(t *testing.T) {
 		t.Error("accepted public receipt directory")
 	}
 }
+
+func TestApproverOutsideAllDirectories(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX approval helper")
+	}
+	t.Setenv(receiptDir, privateDir(t))
+	t.Setenv(readDir, privateDir(t))
+	t.Setenv(writeDir, privateDir(t))
+	for _, tc := range []struct{ dir, op string }{
+		{readDir, "save_receipt"},
+		{writeDir, "revoke_secret"},
+		{receiptDir, "share_file"},
+	} {
+		helper := filepath.Join(os.Getenv(tc.dir), "approve")
+		if err := os.WriteFile(helper, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PASSWD_MCP_APPROVER", helper)
+		if _, err := approvedPath(context.Background(), tc.op, "sample"); !errors.Is(err, errDenied) {
+			t.Errorf("%s accepted approval from %s", tc.op, tc.dir)
+		}
+	}
+}
