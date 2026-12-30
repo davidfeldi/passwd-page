@@ -23,6 +23,7 @@ Usage:
 Commands:
   create    Encrypt a secret and upload it, printing a one-time link
   get       Fetch and decrypt a secret from a passwd.page link
+  revoke    Cancel future retrievals with a private receipt
   version   Print the client version
   help      Show this help (also: -h, --help)
 
@@ -55,6 +56,8 @@ Options:
       --binary        Read stdin as a file, even when valid UTF-8
   -b, --burn          Burn after reading — destroy on first view (default: on)
       --no-burn       Keep readable until it expires
+      --receipt <path> Save a private cancellation receipt to a new file
+                       Older servers may only return the recipient link
       --legacy        Create for older servers (older readers can lose file data)
   -s, --server <url>  Override the server URL (default: $PASSWD_SERVER)
   -h, --help          Show this help
@@ -112,6 +115,8 @@ func run(args []string) error {
 		return runCreate(args[1:])
 	case "get":
 		return runGet(args[1:])
+	case "revoke":
+		return runRevoke(args[1:])
 	default:
 		return fmt.Errorf("unknown command\nrun \"passwd help\" for usage")
 	}
@@ -120,7 +125,7 @@ func run(args []string) error {
 func runCreate(args []string) error {
 	var opts sharing.Options
 	var p sharing.Payload
-	var filePath string
+	var filePath, receiptPath string
 	var binary bool
 	var positional []string
 	// Accept options on either side of the positional secret.
@@ -129,7 +134,7 @@ func runCreate(args []string) error {
 		case "-h", "--help":
 			fmt.Print(createUsageText)
 			return nil
-		case "--ttl", "-t", "--server", "-s", "--file", "-f", "--type":
+		case "--ttl", "-t", "--server", "-s", "--file", "-f", "--type", "--receipt":
 			i++
 			if i == len(args) || args[i] == "" {
 				return fmt.Errorf("%s requires a value", arg)
@@ -143,6 +148,11 @@ func runCreate(args []string) error {
 				filePath = args[i]
 			case "--type":
 				p.Type = args[i]
+			case "--receipt":
+				if receiptPath != "" || args[i] == "-" {
+					return fmt.Errorf("provide one file path for --receipt")
+				}
+				receiptPath = args[i]
 			}
 		case "--binary":
 			binary = true
@@ -160,6 +170,9 @@ func runCreate(args []string) error {
 		}
 	}
 
+	if receiptPath != "" && opts.Version == "legacy" {
+		return fmt.Errorf("legacy links do not support cancellation receipts")
+	}
 	if binary && (len(positional) != 0 || filePath != "") {
 		return fmt.Errorf("--binary requires stdin")
 	}
@@ -190,9 +203,22 @@ func runCreate(args []string) error {
 	if opts.Version == "legacy" {
 		fmt.Fprintln(os.Stderr, "warning: older clients can lose file data. Use an updated reader")
 	}
+	var dst *localfile.Destination
+	if receiptPath != "" {
+		dst, err = localfile.Reserve(receiptPath)
+		if err != nil {
+			return fmt.Errorf("cannot reserve receipt file (choose a new, writable path)")
+		}
+		defer dst.Cleanup()
+	}
 	result, err := sharing.Create(context.Background(), p, opts)
 	if err != nil {
 		return err
+	}
+	if dst != nil {
+		if err := result.SaveReceipt(dst); err != nil {
+			fmt.Fprintln(os.Stderr, "warning:", err)
+		}
 	}
 	_, err = fmt.Println(result.URL)
 	return err
@@ -286,5 +312,51 @@ func runGet(args []string) error {
 	if err != nil {
 		return fmt.Errorf("cannot write output (the share may already be consumed)")
 	}
+	return nil
+}
+
+const revokeUsageText = `passwd revoke --receipt <path> [--server <url>]
+
+Cancel future retrievals. Existing copies cannot be recalled.
+The receipt must match --server or PASSWD_SERVER (default https://passwd.page).
+Keep the receipt private. Anyone with it can cancel the link.
+`
+
+func runRevoke(args []string) error {
+	var path, server string
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; arg {
+		case "-h", "--help":
+			fmt.Print(revokeUsageText)
+			return nil
+		case "--receipt", "-s", "--server":
+			i++
+			if i == len(args) || args[i] == "" || args[i] == "-" {
+				return fmt.Errorf("%s requires a value", arg)
+			}
+			if arg == "--receipt" {
+				if path != "" {
+					return fmt.Errorf("provide one file path for --receipt")
+				}
+				path = args[i]
+			} else {
+				server = args[i]
+			}
+		default:
+			return fmt.Errorf("usage: passwd revoke --receipt <path> [--server <url>]")
+		}
+	}
+	if path == "" {
+		return fmt.Errorf("provide a cancellation receipt with --receipt <path>")
+	}
+	f, err := localfile.OpenRegular(path)
+	if err != nil {
+		return fmt.Errorf("cannot open receipt file")
+	}
+	defer f.Close()
+	if err := sharing.Revoke(context.Background(), f, server); err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stderr, "Link revoked. Existing copies may still be available.")
 	return nil
 }

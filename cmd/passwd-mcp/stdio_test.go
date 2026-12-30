@@ -65,7 +65,7 @@ func TestRestrictedDeliveryStdio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := privateDir(t)
 	link := strings.TrimPrefix(created.URL, srv.URL+"/s/")
 	id, key, _ := strings.Cut(link, "#")
 	deliver := func(approver, url, name string, wantErr bool) string {

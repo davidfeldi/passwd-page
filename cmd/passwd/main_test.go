@@ -189,3 +189,86 @@ func TestLegacyRequiresByteSink(t *testing.T) {
 		}
 	}
 }
+
+func TestReceiptCommands(t *testing.T) {
+	const id = "v3_0123456789abcdef0123456789abcdef"
+	token := strings.Repeat("A", 43)
+	path := filepath.Join(t.TempDir(), "receipt.json")
+	var calls atomic.Int32
+	var old atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		switch r.URL.Path {
+		case "/api/v3/secrets":
+			if info, err := os.Stat(path); err != nil || info.Size() != 0 || info.Mode().Perm() != 0600 {
+				t.Error("receipt not reserved before create")
+			}
+			response := protocol.CreateResponse{ID: id, ExpiresAt: "2030-01-01T00:00:00Z"}
+			if !old.Load() {
+				response.RevokeToken = token
+			}
+			w.WriteHeader(201)
+			json.NewEncoder(w).Encode(response)
+		case "/api/v3/secrets/" + id + "/revoke":
+			if r.Header.Get("Authorization") != "Bearer "+token {
+				t.Error("missing authorization")
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Error("unexpected request")
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("PASSWD_SERVER", srv.URL)
+	for _, args := range [][]string{{"create", "--legacy", "--receipt", path}, {"create", "--receipt", "-"}, {"revoke"}, {"revoke", "--receipt", path}} {
+		if _, err := invoke(t, []byte("sample"), args...); err == nil {
+			t.Error("bad command accepted")
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatal("invalid commands sent requests")
+	}
+	link, err := invoke(t, []byte("sample"), "create", "--receipt", path)
+	if err != nil || !strings.HasPrefix(string(link), srv.URL+"/s/"+id+"#v3.text.") || bytes.Contains(link, []byte(token)) || bytes.Count(link, []byte("\n")) != 1 {
+		t.Fatal("expected only the link on stdout")
+	}
+	data, err := os.ReadFile(path)
+	var receipt map[string]any
+	if err != nil || json.Unmarshal(data, &receipt) != nil || len(receipt) != 4 || receipt["version"] != float64(1) || receipt["origin"] != srv.URL || receipt["id"] != id || receipt["token"] != token {
+		t.Fatal("wrong receipt shape")
+	}
+	if _, err := invoke(t, []byte("sample"), "create", "--receipt", path); err == nil {
+		t.Fatal("overwrote receipt")
+	}
+	t.Setenv("PASSWD_SERVER", "https://other.invalid")
+	if _, err := invoke(t, nil, "revoke", "--receipt", path); !errors.Is(err, sharing.ErrInvalidReceipt) {
+		t.Fatal("accepted wrong origin")
+	}
+	out, err := invoke(t, nil, "revoke", "--receipt", path, "--server", srv.URL)
+	if err != nil || len(out) != 0 || calls.Load() != 2 {
+		t.Fatal("revoke failed", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	old.Store(true)
+	warnings, err := os.CreateTemp(t.TempDir(), "warnings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer warnings.Close()
+	prior := os.Stderr
+	os.Stderr = warnings
+	defer func() { os.Stderr = prior }()
+	out, err = invoke(t, []byte("sample"), "create", "--server", srv.URL, "--receipt", path)
+	if err != nil || !bytes.Contains(out, []byte("#v3.text.")) || calls.Load() != 3 {
+		t.Fatal("old server link lost")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("left empty receipt")
+	}
+	msg, err := os.ReadFile(warnings.Name())
+	if err != nil || !bytes.Contains(msg, []byte("warning")) || bytes.Contains(msg, []byte(token)) {
+		t.Fatal("expected sanitized receipt warning")
+	}
+}

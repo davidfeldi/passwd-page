@@ -40,13 +40,18 @@ func (d *Destination) Cleanup() {
 }
 
 func (d *Destination) Save(data []byte) error {
+	// A reserved path can be replaced or linked while a network call is pending.
+	current, err := os.Lstat(d.file.Name())
+	if err != nil || !os.SameFile(d.info, current) || !singleLink(d.file, current) {
+		return errFile
+	}
 	if _, err := d.file.Write(data); err != nil {
 		return err
 	}
 	if err := d.file.Close(); err != nil {
 		return err
 	}
-	current, err := os.Lstat(d.file.Name())
+	current, err = os.Lstat(d.file.Name())
 	if err != nil || !os.SameFile(d.info, current) {
 		return errFile
 	}
