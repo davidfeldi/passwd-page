@@ -134,3 +134,52 @@ The link may still work.       [ Save receipt ]   [ Revoke link ]
 Reusable link
 This link can be used again until it expires or is revoked.
 ```
+
+### Review results
+
+Three fresh reviewers worked independently from `75cea2c`. All nine findings
+have fixes and regression coverage on `glass-redesign`.
+
+| Area | Findings and changes | Commits |
+|---|---|---|
+| Browser | Accept extensionless receipt files. Hide the QR code and retain the receipt for retry after an uncertain revocation. Correct reusable and legacy download guidance. | `1c4d0a4` |
+| Go clients | Keep a valid recipient link when the optional grant is malformed. Distinguish remote errors from invalid local receipts. Check the approval helper against every configured MCP directory, including aliases. A bad directory now blocks all file operations. | `582c81f` |
+| API and storage | Reject noncanonical versioned requests before spending a read. Evaluate expiry after queueing. Sync each SQLite commit before acknowledging deletion. Measure the extra write latency on the target disk. | `6f1e5c0`, `d7cb4bd` |
+
+The combined application passed Go tests, race detection, vet, TypeScript,
+43 frontend tests and 44 Chromium scenarios, including the v3.0.3 compatibility
+and database rollback checks. The Go 1.26 Docker image passed replacement
+with the same database. Revoked links stayed unavailable and a saved receipt
+could still cancel a reusable link. Debian accepted the service account setup
+and `systemd-analyze verify` with a placeholder executable.
+
+An isolated Linux amd64 rehearsal of `3e513ef` used Go 1.26, Node 22 and
+the pinned GoReleaser. It checked all 16 archives and checksums, generated
+the Homebrew formula and ran the Linux amd64 binaries to check versions,
+readiness and embedded HTML. Cross-compiled packages were inspected only.
+The draft validator passed synthetic metadata tests. The previous public
+release provided upload status and SHA-256 digests for all 17 assets.
+The hosted jobs, draft publication and tap update have yet to run on this branch.
+
+### Ordinary release checklist
+
+1. Push the reviewed branch, run hosted CI on the pull request and merge
+   after it passes. Include the [compatibility changes](../../README.md#compatibility)
+   and [MCP migration](../mcp.md) in the release notes. A major version bump
+   is recommended because the default MCP tools and legacy CLI output changed.
+2. Stage the server and embedded reader on persistent storage before
+   distributing new clients. Follow the [upgrade instructions](../../SELF_HOSTING.md).
+   Check the effective bind address, proxy, permissions and `/ready` on the
+   target host. Verify a synthetic legacy read, ordinary creation, one-time
+   retrieval and cancellation through the proxy. Keep the same database
+   and compatible readers on rollback. To pause new v3 shares, set
+   `PASSWD_DISABLE_V3_WRITES=true` and restart.
+3. Confirm the configured `TAP_GITHUB_TOKEN` can write to the tap.
+   Tag the tested main revision once the upgraded server is serving ordinary
+   shares. The tag workflow publishes the draft automatically after the
+   archive and upload checks. Verify the public assets and Homebrew install.
+   The tap update runs after publication and can fail separately.
+
+Keep `PASSWD_PROTECTED_CREATION=false` through the ordinary release.
+Independent security review and the [protected rollout checks](sharing-reliability.md#release-checks)
+remain mandatory before enabling protected creation.
