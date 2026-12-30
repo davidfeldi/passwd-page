@@ -1,9 +1,9 @@
 import {
 	ApiError, createSecret, getSecret, IDs, isSecretType,
-	type SecretType, type ShareOptions, type Version
+	type SecretType, type ShareOptions
 } from '../api';
 import { base64urlToKey, decryptBytes, encrypt, generateKey, keyToBase64url } from '../crypto';
-import { bytesToBase64, MAX_FILE_BYTES } from './files';
+import { fileEnvelope, FileMetadataError, MAX_FILE_BYTES, parseFile } from './files';
 import { readLegacy, type Payload } from './legacy';
 
 export type { Payload };
@@ -17,10 +17,7 @@ export async function createShare(input: Input, options: ShareOptions) {
 		const { file } = input;
 		if (file.size > MAX_FILE_BYTES) throw new ApiError(413);
 		type = 'file';
-		plaintext = JSON.stringify({
-			kind: 'file', name: file.name, mime: file.type || 'application/octet-stream',
-			size: file.size, data: bytesToBase64(await file.arrayBuffer())
-		});
+		plaintext = JSON.stringify(await fileEnvelope(file, options.version === 'legacy'));
 	} else {
 		type = input.type;
 		plaintext = options.version === 'legacy' ? input.text : JSON.stringify(input);
@@ -35,6 +32,7 @@ export async function createShare(input: Input, options: ShareOptions) {
 }
 
 export function createErrorMessage(error: unknown) {
+	if (error instanceof FileMetadataError) return error.message;
 	if (error instanceof ApiError) {
 		switch (error.status) {
 			case 413: return 'This share is too large. Use less text or a file up to 1 MiB.';
@@ -45,7 +43,10 @@ export function createErrorMessage(error: unknown) {
 	return 'Unable to create a link. Check your connection and server settings.';
 }
 
-type Link = { id: string; version: Version; key: CryptoKey; kind?: Payload['kind'] };
+type Link = { id: string; key: CryptoKey } & (
+	| { version: 'legacy' }
+	| { version: 'v3'; kind: Payload['kind'] }
+);
 
 export class RevealError extends Error {
 	constructor(readonly code: 'invalid-link' | 'unsupported' | 'not-found' | 'rate-limit' | 'decrypt-failed' | 'server-error') {
@@ -59,9 +60,9 @@ export async function inspectLink(id: string, fragment: string): Promise<Link> {
 	if (!legacy && !IDs.v3.test(id)) {
 		throw new RevealError(/^v\d/.test(id) ? 'unsupported' : 'invalid-link');
 	}
-	const match = legacy ? null : /^v3\.(text)\.([A-Za-z0-9_-]{43})$/.exec(fragment);
+	const match = legacy ? null : /^v3\.(text|file)\.([A-Za-z0-9_-]{43})$/.exec(fragment);
 	if (!legacy && !match) {
-		throw new RevealError(fragment && !fragment.startsWith('v3.text.') ? 'unsupported' : 'invalid-link');
+		throw new RevealError(fragment && !/^v3\.(text|file)\./.test(fragment) ? 'unsupported' : 'invalid-link');
 	}
 	const raw = match?.[2] ?? fragment;
 	if (raw.length !== 43) throw new RevealError('invalid-link');
@@ -69,7 +70,7 @@ export async function inspectLink(id: string, fragment: string): Promise<Link> {
 		const key = await base64urlToKey(raw);
 		return legacy
 			? { id: id.toLowerCase(), key, version: 'legacy' }
-			: { id, key, version: 'v3', kind: 'text' };
+			: { id, key, version: 'v3', kind: match?.[1] === 'file' ? 'file' : 'text' };
 	} catch {
 		throw new RevealError('invalid-link');
 	}
@@ -78,6 +79,7 @@ export async function inspectLink(id: string, fragment: string): Promise<Link> {
 export function parsePayload(bytes: ArrayBuffer, kind: Payload['kind']): Payload {
 	const raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
 	if (raw?.kind !== kind || !isSecretType(raw.type)) throw new Error('Invalid payload');
+	if (kind === 'file') return { kind, file: parseFile(raw), type: raw.type };
 	if (kind === 'text' && typeof raw.text === 'string') {
 		return { kind, text: raw.text, type: raw.type };
 	}
@@ -96,7 +98,7 @@ export async function consume(link: Link) {
 
 	try {
 		const bytes = await decryptBytes(result.ciphertext, link.key);
-		const payload = link.kind ? parsePayload(bytes, link.kind) : readLegacy(bytes, result.type);
+		const payload = link.version === 'v3' ? parsePayload(bytes, link.kind) : readLegacy(bytes, result.type);
 		return { payload, burnAfterRead: result.burnAfterRead };
 	} catch {
 		throw new RevealError('decrypt-failed');
