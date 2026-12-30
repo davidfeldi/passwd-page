@@ -52,3 +52,15 @@ func TestValidID(t *testing.T) {
 		}
 	}
 }
+
+func TestValidRevokeToken(t *testing.T) {
+	token := strings.Repeat("A", 43)
+	if !ValidRevokeToken(token) {
+		t.Fatal("rejected canonical token")
+	}
+	for _, invalid := range []string{"", token[1:], token + "=", token[:42] + "B", token[:42] + "\n", "+" + token[1:]} {
+		if ValidRevokeToken(invalid) {
+			t.Error("accepted invalid token")
+		}
+	}
+}
