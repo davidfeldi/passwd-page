@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/davidfeldi/passwd-page/internal/protocol"
 	"github.com/davidfeldi/passwd-page/internal/storage"
 )
 
@@ -46,7 +47,7 @@ func TestRouterPrivateShare(t *testing.T) {
 	router := NewServer(newTestStore(t)).httpServer.Handler
 	w := request(router, "POST", "/api/secrets", legacyBody)
 	checkResponse(t, w, 201, "")
-	var created createResponse
+	var created protocol.CreateResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
 	}

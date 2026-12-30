@@ -9,11 +9,12 @@ Type=simple
 User=passwd
 Group=passwd
 WorkingDirectory=/var/lib/passwd-page
-ExecStart=/usr/local/bin/passwd-server -port 8080 -db /var/lib/passwd-page/data.db
+ExecStart=/usr/local/bin/passwd-server -bind 127.0.0.1 -port 8080 -db /var/lib/passwd-page/data.db
 Restart=on-failure
 RestartSec=5
 
 # Hardening
+UMask=0077
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true

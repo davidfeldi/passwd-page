@@ -1,0 +1,80 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { consume, createShare, inspectLink, parsePayload } from './index';
+import fixtures from '../../../../testdata/sharing/v3.json';
+import invalid from '../../../../testdata/sharing/v3-invalid.json';
+
+const legacyID = 'a'.repeat(32);
+const id = 'v3_' + legacyID;
+const key = 'A'.repeat(43);
+const expiresAt = '2027-01-01T00:00:00Z';
+const options = { version: 'v3', expiresIn: '1h', burnAfterRead: true } as const;
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('browser sharing workflow', () => {
+	it('keeps the key, text and hint out of HTTP and uses one explicit POST', async () => {
+		let ciphertext = '';
+		const server = vi.fn(async (path: string, init: RequestInit) => {
+			expect(init.method).toBe('POST');
+			expect(init.cache).toBe('no-store');
+			expect(init.redirect).toBe('error');
+			if (path === '/api/v3/secrets') {
+				const body = JSON.parse(String(init.body));
+				expect(body).toEqual({ ciphertext: expect.any(String), burnAfterRead: true, expiresIn: '1h' });
+				ciphertext = body.ciphertext;
+				return Response.json({ id, expiresAt }, { status: 201 });
+			}
+			expect(path).toBe('/api/v3/secrets/' + id + '/consume');
+			expect(init.body).toBeUndefined();
+			return Response.json({ ciphertext, burnAfterRead: true });
+		});
+		vi.stubGlobal('fetch', server);
+		const input = { kind: 'text', type: 'api_key', text: 'fixture-Δ-🔐\n' } as const;
+		const result = await createShare(input, options);
+		expect(result.path).toMatch(/^\/s\/v3_[a-f0-9]{32}#v3\.text\.[A-Za-z0-9_-]{43}$/);
+		const link = await inspectLink(id, result.path.split('#')[1]);
+		expect(server).toHaveBeenCalledTimes(1);
+		expect(await consume(link)).toEqual({ payload: input, burnAfterRead: true });
+		expect(server).toHaveBeenCalledTimes(2);
+	});
+
+	it('refuses unsupported and malformed links before any read', async () => {
+		const server = vi.fn();
+		vi.stubGlobal('fetch', server);
+		for (const [identifier, fragment] of [
+			[id, ''], [id, key], [id, 'v3.future.' + key], [id, 'v3.text.' + key + '.extra'],
+			['v3p_' + legacyID, key], [legacyID, 'v3.text.' + key], [legacyID, key.slice(1)]
+		]) {
+			await expect(inspectLink(identifier, fragment)).rejects.toThrow();
+		}
+		expect(server).not.toHaveBeenCalled();
+	});
+
+	it('makes no retries or legacy fallback after a failed consume', async () => {
+		const server = vi.fn().mockRejectedValue(new Error('Offline'));
+		vi.stubGlobal('fetch', server);
+		const link = await inspectLink(id, 'v3.text.' + key);
+		await expect(consume(link)).rejects.toMatchObject({ code: 'server-error' });
+		expect(server).toHaveBeenCalledTimes(1);
+	});
+
+	it('keeps legacy read semantics and classifies by HTTP status', async () => {
+		const server = vi.fn().mockResolvedValue(new Response(null, { status: 404 }));
+		vi.stubGlobal('fetch', server);
+		const link = await inspectLink(legacyID.toUpperCase(), key);
+		await expect(consume(link)).rejects.toMatchObject({ code: 'not-found' });
+		expect(server).toHaveBeenCalledWith('/api/secrets/' + legacyID, expect.objectContaining({ method: 'GET' }));
+	});
+
+	it('uses explicit payload kind even for JSON-shaped text', () => {
+		for (const sample of fixtures.filter((f) => f.kind === 'text')) {
+			const bytes = new TextEncoder().encode(JSON.stringify(sample)).buffer;
+			expect(parsePayload(bytes, 'text')).toEqual(sample);
+			expect(() => parsePayload(bytes, 'file')).toThrow();
+		}
+		for (const sample of invalid) {
+			const bytes = new TextEncoder().encode(JSON.stringify(sample)).buffer;
+			expect(() => parsePayload(bytes, sample.kind === 'file' ? 'file' : 'text')).toThrow();
+		}
+	});
+});

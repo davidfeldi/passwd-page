@@ -1,8 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/stores';
-	import { base64urlToKey, decryptBytes } from '$lib/crypto';
-	import { getSecret, type SecretType } from '$lib/api';
-	import { readLegacy, type Payload } from '$lib/sharing/legacy';
+	import { TYPES } from '$lib/api';
+	import { consume, inspectLink, RevealError, type Payload } from '$lib/sharing';
 	import { downloadFile, formatBytes, rawFile, type SharedFile } from '$lib/sharing/files';
 
 	type ViewState =
@@ -11,18 +10,6 @@
 		| { kind: 'cleared' }
 		| { kind: 'revealed'; payload: Payload; burnAfterRead: boolean }
 		| { kind: 'error'; code: keyof typeof errorMessages };
-
-	// Small human-friendly labels per type. Falls back to the raw value.
-	const typeLabels: Record<SecretType, string> = {
-		text: 'text',
-		file: 'file',
-		postgres_url: 'Postgres URL',
-		api_key: 'API key',
-		ssh_key: 'SSH key',
-		env_file: '.env file',
-		jwt: 'JWT',
-		oauth_token: 'OAuth token'
-	};
 
 	let state: ViewState = $state({ kind: 'ready' });
 	let copied = $state(false);
@@ -45,33 +32,12 @@
 
 	async function handleReveal() {
 		if (state.kind !== 'ready') return;
-		const id = $page.params.id;
-		if (!id || !/^[a-f0-9]{32}$/i.test(id)) {
-			state = { kind: 'error', code: 'invalid-link' };
-			return;
-		}
 		state = { kind: 'loading' };
-		let key: CryptoKey;
 		try {
-			key = await base64urlToKey(window.location.hash.slice(1));
-		} catch {
-			state = { kind: 'error', code: 'invalid-link' };
-			return;
-		}
-
-		let res: Awaited<ReturnType<typeof getSecret>>;
-		try {
-			res = await getSecret(id.toLowerCase());
+			const link = await inspectLink($page.params.id ?? '', window.location.hash.slice(1));
+			state = { kind: 'revealed', ...await consume(link) };
 		} catch (error) {
-			state = { kind: 'error', code: error instanceof Error && error.message.includes('not found')
-				? 'not-found' : 'server-error' };
-			return;
-		}
-		try {
-			const bytes = await decryptBytes(res.ciphertext, key);
-			state = { kind: 'revealed', payload: readLegacy(bytes, res.type), burnAfterRead: res.burnAfterRead };
-		} catch {
-			state = { kind: 'error', code: 'decrypt-failed' };
+			state = { kind: 'error', code: error instanceof RevealError ? error.code : 'server-error' };
 		}
 	}
 
@@ -87,23 +53,27 @@
 	}
 
 	const errorMessages = {
+		unsupported: {
+			title: 'Unsupported link',
+			detail: 'This client cannot read this link. Nothing was retrieved.'
+		},
+		'rate-limit': {
+			title: 'Too many requests',
+			detail: 'Wait a minute, then reopen the link.'
+		},
 		'not-found': {
-			icon: '\u26A0',
 			title: 'Secret not found',
 			detail: 'This secret no longer exists. It may have been viewed already or expired.'
 		},
 		'invalid-link': {
-			icon: '\u26D4',
 			title: 'Invalid link',
 			detail: 'Check that the entire link is present, including the key after #.'
 		},
 		'decrypt-failed': {
-			icon: '\u2716',
 			title: 'Decryption failed',
 			detail: 'Could not decrypt this secret. The link may be corrupted.'
 		},
 		'server-error': {
-			icon: '\u26A1',
 			title: 'Transfer interrupted',
 			detail: 'The server may have removed its copy. For a one-time link, ask the sender for a new one.'
 		}
@@ -154,7 +124,7 @@
 			<div class="revealed" role="status">
 				<div class="type-label" aria-label="Secret type">
 					<span class="type-dot" aria-hidden="true"></span>
-					<span>{typeLabels[payload.type] ?? payload.type}</span>
+					<span>{TYPES[payload.type]}</span>
 				</div>
 				{#if payload.kind === 'file'}
 					{@const file = payload.file}
