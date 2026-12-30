@@ -46,7 +46,13 @@
 	let qrSvg = $state('');
 	let receipt = $state<Receipt>();
 	let revoked = $state(false);
+	let unconfirmed = $state(false);
 
+	const heading = $derived.by(() => {
+		if (revoked) return 'Link revoked';
+		if (unconfirmed) return 'Revocation unconfirmed';
+		return resultUrl ? 'Link ready' : 'Share a secret';
+	});
 	const burnLabel = $derived(burnAfterRead ? 'once' : 'until expiry');
 
 	const canSubmit = $derived(
@@ -144,6 +150,7 @@
 		resultUrl = '';
 		receipt = undefined;
 		revoked = false;
+		unconfirmed = false;
 		legacy = false;
 		protectedLink = false;
 		clearPassphrase();
@@ -197,7 +204,7 @@
 				</svg>
 				<span class="brand-name">passwd.page</span>
 			</div>
-			<h1 class="subtitle" aria-live="polite">{revoked ? 'Link revoked' : resultUrl ? 'Link ready' : 'Share a secret'}</h1>
+			<h1 class="subtitle" aria-live="polite">{heading}</h1>
 		</header>
 
 		{#if revoked}
@@ -386,7 +393,7 @@
 					</button>
 				</div>
 
-				{#if qrSvg}
+				{#if qrSvg && !unconfirmed}
 					<div class="qr-wrap">
 						<div class="qr-frame">
 							<div class="qr-svg">{@html qrSvg}</div>
@@ -396,17 +403,21 @@
 				{/if}
 
 				<p class="result-info">
-					Copy the entire link, including everything after the <strong>#</strong>.
-					Expires <time datetime={resultExpiresAt}>{new Date(resultExpiresAt).toUTCString()}</time>.
-					{#if protectedLink}
-						<strong>Passphrase required.</strong> Send it through a separate channel.
+					{#if unconfirmed}
+						<strong class="warning">This link may still work. Keep the receipt to try revoking it again.</strong>
 					{:else}
+						Copy the entire link, including everything after the <strong>#</strong>.
+					{/if}
+					Expires <time datetime={resultExpiresAt}>{new Date(resultExpiresAt).toUTCString()}</time>.
+					{#if protectedLink && !unconfirmed}
+						<strong>Passphrase required.</strong> Send it through a separate channel.
+					{:else if !unconfirmed}
 						Anyone with the link can retrieve the secret <strong>{burnLabel}</strong>.
 					{/if}
 				</p>
 
 				{#if receipt}
-					<ReceiptControls {receipt} {onrevoked} />
+					<ReceiptControls {receipt} {onrevoked} onunconfirmed={() => unconfirmed = true} />
 				{:else}
 					<p class="result-info">No cancellation receipt is available for this link.</p>
 				{/if}

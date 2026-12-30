@@ -3,10 +3,11 @@
 	import { ApiError, revokeSecret, type Receipt } from '../api';
 	import { readReceipt, revokeErrorMessage, saveReceipt } from './receipt';
 
-	let { receipt, disabled = false, onrevoked }: {
+	let { receipt, disabled = false, onrevoked, onunconfirmed }: {
 		receipt?: Receipt;
 		disabled?: boolean;
 		onrevoked: () => void;
+		onunconfirmed?: () => void;
 	} = $props();
 
 	let dialog: HTMLDialogElement;
@@ -38,9 +39,9 @@
 	function chooseReceipt() {
 		clear();
 		const controller = active = new AbortController();
+		// CLI and MCP receipts can have any filename. Validate the content locally.
 		const picker = document.createElement('input');
 		picker.type = 'file';
-		picker.accept = '.json,application/json';
 		picker.hidden = true;
 		picker.id = 'receipt-input';
 		picker.oncancel = () => picker.remove();
@@ -85,6 +86,8 @@
 			revoking = false;
 			unavailable = error instanceof ApiError && error.status === 404;
 			revokeError = revokeErrorMessage(error);
+			// The rate limiter rejects the request before it can delete anything.
+			if (!(error instanceof ApiError && error.status === 429)) onunconfirmed?.();
 			return;
 		} finally {
 			clearTimeout(timeout);
@@ -120,7 +123,7 @@
 	{#if target}<code>{target.id}</code>{/if}
 	{#if revokeError}<p role="alert">{revokeError}</p>{/if}
 	<div class="actions">
-		<button type="button" disabled={revoking} onclick={clear}>{unavailable ? 'Close' : 'Keep link'}</button>
+		<button type="button" disabled={revoking} onclick={clear}>{revokeError ? 'Close' : 'Keep link'}</button>
 		{#if !unavailable}
 			<button type="button" class="danger" disabled={revoking} onclick={revoke}>
 				{revoking ? 'Revoking…' : 'Confirm revocation'}
