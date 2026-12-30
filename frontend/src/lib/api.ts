@@ -24,7 +24,7 @@ export const EXPIRIES = {
 	'30d': '30 days'
 } as const;
 
-export type Version = 'legacy' | 'v3';
+export type Version = 'legacy' | 'v3' | 'v3p';
 
 export interface ShareOptions {
 	version: Version;
@@ -32,8 +32,12 @@ export interface ShareOptions {
 	burnAfterRead: boolean;
 }
 
-export const IDs = { legacy: /^[0-9a-f]{32}$/i, v3: /^v3_[0-9a-f]{32}$/ };
-const routes = { legacy: '/api/secrets', v3: '/api/v3/secrets' };
+export const IDs = {
+	legacy: /^[0-9a-f]{32}$/i,
+	v3: /^v3_[0-9a-f]{32}$/,
+	v3p: /^v3p_[0-9a-f]{32}$/
+};
+const routes = { legacy: '/api/secrets', v3: '/api/v3/secrets', v3p: '/api/v3p/secrets' };
 
 export class ApiError extends Error {
 	constructor(readonly status: number) {
@@ -45,6 +49,16 @@ async function request(path: string, options: RequestInit) {
 	const res = await fetch(path, { ...options, cache: 'no-store', redirect: 'error' });
 	if (!res.ok) throw new ApiError(res.status);
 	return res.json();
+}
+
+// A missing capability disables new protected links only. Reading is always available.
+export async function canCreateProtected(): Promise<boolean> {
+	try {
+		const capabilities = await request('/api/capabilities', { method: 'GET' });
+		return capabilities?.protectedCreation === true;
+	} catch {
+		return false;
+	}
 }
 
 export async function createSecret(

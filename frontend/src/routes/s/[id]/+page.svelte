@@ -1,7 +1,10 @@
 <script lang="ts">
 	import { page } from '$app/stores';
-	import { TYPES } from '$lib/api';
-	import { consume, inspectLink, RevealError, type Payload } from '$lib/sharing';
+	import { onDestroy } from 'svelte';
+	import PassphraseField from '$lib/sharing/PassphraseField.svelte';
+	import { validPassphrase } from '$lib/sharing/protected';
+	import { IDs, TYPES } from '$lib/api';
+	import { consume, inspectLink, RevealError, unlock, type PendingShare, type Payload } from '$lib/sharing';
 	import { downloadFile, formatBytes, rawFile, type SharedFile } from '$lib/sharing/files';
 
 	type ViewState =
@@ -14,6 +17,11 @@
 	let state: ViewState = $state({ kind: 'ready' });
 	let copied = $state(false);
 	let downloadFailed = $state(false);
+	let passphrase = $state('');
+	let pending = $state<PendingShare>();
+	const protectedLink = $derived(IDs.v3p.test($page.params.id ?? ''));
+	let generation = 0;
+	onDestroy(clear);
 
 	function save(file: SharedFile) {
 		downloadFailed = false;
@@ -25,18 +33,37 @@
 	}
 
 	function clear() {
+		generation++;
+		passphrase = '';
+		pending = undefined;
 		state = { kind: 'cleared' };
 		copied = false;
 		downloadFailed = false;
 	}
 
 	async function handleReveal() {
-		if (state.kind !== 'ready') return;
+		if (state.kind !== 'ready' || (protectedLink && !validPassphrase(passphrase))) return;
+		const attempt = ++generation;
+		const entered = passphrase;
+		passphrase = '';
 		state = { kind: 'loading' };
 		try {
 			const link = await inspectLink($page.params.id ?? '', window.location.hash.slice(1));
-			state = { kind: 'revealed', ...await consume(link) };
+			if (attempt !== generation) return;
+			const result = link.version === 'v3p'
+				? await unlock(link, entered, pending)
+				: await consume(link);
+			if (attempt !== generation) return;
+			if ('retry' in result && result.retry) {
+				pending = result.retry;
+				state = { kind: 'ready' };
+				return;
+			}
+			pending = undefined;
+			state = { kind: 'revealed', payload: result.payload, burnAfterRead: result.burnAfterRead };
 		} catch (error) {
+			if (attempt !== generation) return;
+			pending = undefined;
 			state = { kind: 'error', code: error instanceof RevealError ? error.code : 'server-error' };
 		}
 	}
@@ -80,6 +107,8 @@
 	};
 </script>
 
+<svelte:window onpagehide={clear} />
+
 <svelte:head>
 	<title>passwd.page — View secret</title>
 	<meta name="description" content="View a shared secret securely." />
@@ -98,13 +127,24 @@
 		</header>
 
 		{#if state.kind === 'ready'}
-			<div class="ready">
-				<p class="ready-msg">Someone shared a secret with you.</p>
-				<p class="note">For a one-time link, retrieval removes the server copy. Keep this tab open until you’ve saved the secret.</p>
-				<button type="button" class="btn-reveal" onclick={handleReveal}>
-					Reveal Secret
+			<form class="ready" onsubmit={(e) => { e.preventDefault(); handleReveal(); }}>
+				{#if pending}
+					<p class="ready-msg" role="alert">That passphrase didn’t unlock the share.</p>
+					<p class="note">The encrypted data is in this tab. Retry here without retrieving it again. Reloading may lose your only copy.</p>
+				{:else}
+					<p class="ready-msg">Someone shared a secret with you.</p>
+					<p class="note">For a one-time link, retrieval removes the server copy. Keep this tab open until you’ve saved the secret.</p>
+				{/if}
+				{#if protectedLink}
+					<PassphraseField id="unlock-input" bind:value={passphrase} />
+				{/if}
+				<button type="submit" class="btn-reveal" class:protectedLink disabled={protectedLink && !validPassphrase(passphrase)}>
+					{pending ? 'Unlock on this device' : 'Reveal Secret'}
 				</button>
-			</div>
+				{#if pending}
+					<button type="button" class="link-home" onclick={clear}>Clear from this tab</button>
+				{/if}
+			</form>
 
 		{:else if state.kind === 'loading'}
 			<div class="loading-state">
@@ -251,7 +291,14 @@
 		transition: filter 0.2s, transform 0.1s, box-shadow 0.2s;
 	}
 
-	.btn-reveal:hover {
+	.btn-reveal:disabled {
+		opacity: 0.55;
+		cursor: not-allowed;
+	}
+
+	.btn-reveal.protectedLink { margin-top: 1.25rem; }
+
+	.btn-reveal:hover:not(:disabled) {
 		filter: brightness(1.06);
 		box-shadow:
 			inset 0 1px 0 rgba(255, 255, 255, 0.4),

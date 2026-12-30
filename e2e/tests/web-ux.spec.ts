@@ -5,7 +5,7 @@ test('unsupported links never spend a retrieval', async ({ page }) => {
 	page.on('request', (request) => {
 		if (new URL(request.url()).pathname.startsWith('/api/')) reads.push(request.method());
 	});
-	await page.goto('/s/v3p_' + 'c'.repeat(32) + '#v3.text.' + 'A'.repeat(43));
+	await page.goto('/s/v9_' + 'c'.repeat(32) + '#v3.text.' + 'A'.repeat(43));
 	await page.getByRole('button', { name: 'Reveal Secret' }).click();
 	await expect(page.getByRole('alert')).toContainText('Unsupported link');
 	expect(reads).toEqual([]);
@@ -14,7 +14,8 @@ test('unsupported links never spend a retrieval', async ({ page }) => {
 test('file size preflight, local download retry and clear', async ({ page }) => {
 	const requests: string[] = [];
 	page.on('request', (request) => {
-		if (new URL(request.url()).pathname.startsWith('/api/')) requests.push(request.method());
+		const path = new URL(request.url()).pathname;
+		if (path.startsWith('/api/') && path !== '/api/capabilities') requests.push(request.method());
 	});
 	await page.goto('/share');
 	await page.getByRole('tab', { name: 'File' }).click();

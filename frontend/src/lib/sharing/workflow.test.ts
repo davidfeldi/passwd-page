@@ -11,6 +11,12 @@ const options = { version: 'v3', expiresIn: '1h', burnAfterRead: true } as const
 
 afterEach(() => vi.unstubAllGlobals());
 
+async function inspectOrdinary(id: string, fragment: string) {
+	const link = await inspectLink(id, fragment);
+	if (link.version === 'v3p') throw new Error('Unexpected protected link');
+	return link;
+}
+
 describe('browser sharing workflow', () => {
 	it('keeps the key, text and hint out of HTTP and uses one explicit POST', async () => {
 		let ciphertext = '';
@@ -32,7 +38,7 @@ describe('browser sharing workflow', () => {
 		const input = { kind: 'text', type: 'api_key', text: 'fixture-Δ-🔐\n' } as const;
 		const result = await createShare(input, options);
 		expect(result.path).toMatch(/^\/s\/v3_[a-f0-9]{32}#v3\.text\.[A-Za-z0-9_-]{43}$/);
-		const link = await inspectLink(id, result.path.split('#')[1]);
+		const link = await inspectOrdinary(id, result.path.split('#')[1]);
 		expect(server).toHaveBeenCalledTimes(1);
 		expect(await consume(link)).toEqual({ payload: input, burnAfterRead: true });
 		expect(server).toHaveBeenCalledTimes(2);
@@ -53,7 +59,7 @@ describe('browser sharing workflow', () => {
 	it('makes no retries or legacy fallback after a failed consume', async () => {
 		const server = vi.fn().mockRejectedValue(new Error('Offline'));
 		vi.stubGlobal('fetch', server);
-		const link = await inspectLink(id, 'v3.text.' + key);
+		const link = await inspectOrdinary(id, 'v3.text.' + key);
 		await expect(consume(link)).rejects.toMatchObject({ code: 'server-error' });
 		expect(server).toHaveBeenCalledTimes(1);
 	});
@@ -61,7 +67,7 @@ describe('browser sharing workflow', () => {
 	it('keeps legacy read semantics and classifies by HTTP status', async () => {
 		const server = vi.fn().mockResolvedValue(new Response(null, { status: 404 }));
 		vi.stubGlobal('fetch', server);
-		const link = await inspectLink(legacyID.toUpperCase(), key);
+		const link = await inspectOrdinary(legacyID.toUpperCase(), key);
 		await expect(consume(link)).rejects.toMatchObject({ code: 'not-found' });
 		expect(server).toHaveBeenCalledWith('/api/secrets/' + legacyID, expect.objectContaining({ method: 'GET' }));
 	});
