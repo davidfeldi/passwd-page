@@ -14,7 +14,7 @@ contributions are welcome — bug fixes, features, docs, and security reports.
 
 ## Local setup
 
-Requires **Go 1.22+** with a C compiler and **Node 20+**. The end-to-end suite uses Python 3 with sqlite3 for disposable expiry fixtures and Unix test helpers.
+Release builds use **Go 1.26** with a C compiler and **Node 22**. The module retains the Go 1.22 language level. The end-to-end suite uses Python 3 with sqlite3 for disposable expiry fixtures and Unix test helpers.
 
 ```bash
 git clone https://github.com/davidfeldi/passwd-page
@@ -61,9 +61,11 @@ PASSWD_PREVIOUS_CLI="$previous/passwd" PASSWD_PREVIOUS_SERVER="$previous/passwd-
 
 The script builds the historical CLI and HTTP API in a new temporary directory.
 It substitutes a loopback listener and placeholder static index for the old
-server. Tests use disposable data. On release tags, GoReleaser prepares a
-draft and the workflow checks checksums, archive contents, native versions,
-readiness and embedded HTML before publishing. Update the Homebrew formula
+server. Tests use disposable data. CI rehearses packaging on Linux amd64 with publication disabled.
+On release tags, GoReleaser prepares a draft. The workflow checks archive
+contents, versions, readiness and embedded HTML. Publication uses the draft
+ID only after every uploaded file, including the checksum list, matches the
+local build. Update the Homebrew formula
 path in the workflow if a GoReleaser upgrade changes its output layout.
 
 ## Pull request workflow

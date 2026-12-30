@@ -75,8 +75,8 @@ proxy (Caddy, nginx, Traefik). See the proxy examples and [trusted peer guidance
 ### Prerequisites
 
 - Linux (systemd)
-- Go 1.22+
-- Node.js 20+
+- Go 1.26 with the latest patch release
+- Node.js 22 LTS
 - GCC and libc headers (CGO is required for `mattn/go-sqlite3`)
 
 ### Build

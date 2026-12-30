@@ -121,6 +121,9 @@ legacy wire formats.
   checksums with the verified local files before publishing by release ID.
   Test missing, incomplete and mismatched assets using synthetic metadata.
   Rehearse on Linux amd64 without publishing or accessing a live draft.
+  Align the release and container build tools on Go 1.26 and Node 22.
+  Retain the Go 1.22 module language level. Verify action inputs before
+  updating the hosted runners to Node 24 actions.
 
 ### Revised mock
 
