@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_call:
   pull_request:
     branches: [main]
   push:
@@ -8,6 +9,8 @@ on:
 
 jobs:
   test:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,22 +23,15 @@ jobs:
         with:
           node-version: '20'
 
-      # Frontend first (Go embed needs frontend/build/)
-      - name: Frontend install
-        run: cd frontend && npm ci
-
-      - name: Frontend crypto tests
-        run: cd frontend && npx vitest run
-
-      - name: Frontend build
-        run: cd frontend && npm run build
-
-      # Go (needs frontend/build/ to exist)
-      - name: Go tests
-        run: go test ./...
-
-      - name: Go build
+      - name: Install locked dependencies
+        run: make install-deps
+      - name: Install Chromium
+        run: cd e2e && npx playwright install --with-deps chromium
+      - name: Build and run the local release checks
+        run: make test e2e
+      - name: Check concurrency
+        run: go test -race ./...
+      - name: Verify persistent storage across container replacement
         run: |
-          go build ./cmd/passwd-server
-          go build ./cmd/passwd
-          go build ./cmd/passwd-mcp
+          docker build -t passwd-page:check .
+          ./deploy/check-restart.sh passwd-page:check

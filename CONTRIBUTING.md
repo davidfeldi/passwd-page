@@ -14,14 +14,15 @@ contributions are welcome — bug fixes, features, docs, and security reports.
 
 ## Local setup
 
-Requires **Go 1.22+** and **Node 18+**.
+Requires **Go 1.22+** and **Node 20+**.
 
 ```bash
 git clone https://github.com/davidfeldi/passwd-page
 cd passwd-page
 
 # Build the frontend (required before building/running the server)
-cd frontend && npm install && npm run build && cd ..
+make install-deps
+make frontend
 
 # Run the server with the embedded frontend
 go run ./cmd/passwd-server -port 8080 -db /tmp/passwd-dev.db
@@ -43,9 +44,9 @@ go test ./...
 # Frontend crypto tests (vitest)
 cd frontend && npx vitest run && cd ..
 
-# End-to-end tests (Playwright; needs a running server)
-go run ./cmd/passwd-server -port 9876 -db /tmp/test.db &
-cd e2e && npm install && npx playwright test
+# End-to-end tests (each starts its own loopback server and disposable database)
+(cd e2e && npx playwright install chromium)
+make e2e
 ```
 
 Please make sure `go test ./...` and `vitest` pass before opening a PR.

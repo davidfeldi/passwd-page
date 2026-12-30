@@ -17,7 +17,7 @@ else
 endif
 
 .PHONY: all help build frontend backend test test-go test-frontend \
-        run clean install-deps e2e fmt vet
+        run clean install-deps e2e fmt vet $(BINARIES)
 
 all: build
 
@@ -29,23 +29,27 @@ help:
 	@echo "  make test           — go test + vitest"
 	@echo "  make test-go        — go test ./..."
 	@echo "  make test-frontend  — frontend vitest"
-	@echo "  make e2e            — playwright e2e (needs server running)"
+	@echo "  make e2e            — Playwright with isolated loopback servers"
 	@echo "  make run            — build + run passwd-server on :8080"
 	@echo "  make clean          — remove binaries and frontend build"
-	@echo "  make install-deps   — npm install in frontend/"
+	@echo "  make install-deps   — install locked frontend and test dependencies"
 	@echo "  make fmt            — gofmt"
 	@echo "  make vet            — go vet"
 
-build: frontend backend
+build: backend
 
-frontend: $(FRONTEND_BUILD)
+frontend: frontend/node_modules/.package-lock.json
+	cd frontend && $(NPM) run build
 
-$(FRONTEND_BUILD):
-	cd frontend && $(NPM) install && $(NPM) run build
+frontend/node_modules/.package-lock.json: frontend/package-lock.json frontend/package.json
+	cd frontend && $(NPM) ci
+
+e2e/node_modules/.package-lock.json: e2e/package-lock.json e2e/package.json
+	cd e2e && $(NPM) ci
 
 backend: $(BINARIES)
 
-passwd-server: $(FRONTEND_BUILD)
+passwd-server: frontend
 	$(GO) build -o $@ ./cmd/passwd-server
 	@$(call CODESIGN,$@)
 
@@ -59,21 +63,21 @@ passwd-mcp:
 
 test: test-go test-frontend
 
-test-go:
+test-go: frontend
 	$(GO) test ./...
 
-test-frontend:
+test-frontend: frontend
 	cd frontend && npx vitest run
 
-e2e: build
-	@echo "Start passwd-server in another terminal, then run:"
-	@echo "  cd e2e && npx playwright test"
+e2e: build e2e/node_modules/.package-lock.json
+	cd e2e && ./node_modules/.bin/playwright test
 
 run: build
 	./passwd-server -port 8080 -db passwd.db
 
 install-deps:
-	cd frontend && $(NPM) install
+	cd frontend && $(NPM) ci
+	cd e2e && $(NPM) ci
 
 fmt:
 	$(GO) fmt ./...
