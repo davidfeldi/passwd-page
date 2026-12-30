@@ -6,7 +6,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/davidfeldi/passwd-page/internal/protocol"
 )
 
 func TestCreateSecret_Success(t *testing.T) {
@@ -21,7 +25,7 @@ func TestCreateSecret_Success(t *testing.T) {
 			t.Fatalf("expected User-Agent %q, got %q", userAgent, ua)
 		}
 
-		var req createRequest
+		var req protocol.CreateRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Fatalf("decode request: %v", err)
 		}
@@ -31,13 +35,13 @@ func TestCreateSecret_Success(t *testing.T) {
 		if req.ExpiresIn != "1h" {
 			t.Fatalf("expected expiresIn '1h', got %q", req.ExpiresIn)
 		}
-		if !req.BurnAfterRead {
+		if req.BurnAfterRead == nil || !*req.BurnAfterRead {
 			t.Fatal("expected burnAfterRead true")
 		}
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		json.NewEncoder(w).Encode(createResponse{
+		json.NewEncoder(w).Encode(protocol.CreateResponse{
 			ID:        "abcdef01234567890abcdef012345678",
 			ExpiresAt: "2026-04-06T13:00:00Z",
 		})
@@ -70,7 +74,7 @@ func TestGetSecret_Success(t *testing.T) {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(getResponse{
+		json.NewEncoder(w).Encode(protocol.GetResponse{
 			Ciphertext:    "dGVzdA",
 			BurnAfterRead: true,
 		})
@@ -129,5 +133,34 @@ func TestDefaultServerURL(t *testing.T) {
 	c = NewClient("")
 	if c.baseURL != defaultServerURL {
 		t.Fatalf("expected default URL %q, got %q", defaultServerURL, c.baseURL)
+	}
+}
+
+func TestServerErrors(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   string
+		want   error
+	}{
+		{503, "writes_disabled", ErrWritesDisabled},
+		{503, "storage_unavailable", ErrStorageUnavailable},
+		{503, "unsupported", ErrServerError},
+		{400, "writes_disabled", ErrServerError},
+		{400, "invalid_expiry", ErrInvalidTTL},
+		{400, "invalid_type", ErrInvalidType},
+		{400, "invalid_request", ErrInvalidRequest},
+		{503, strings.Repeat("x", 4096), ErrServerError},
+	} {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(tc.status)
+			json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": tc.code, "message": "private marker"}})
+		}))
+		_, _, err := NewClient(srv.URL).CreateSecret(context.Background(), "test", "1h", true)
+		srv.Close()
+		if !errors.Is(err, tc.want) || strings.Contains(err.Error(), "private marker") || calls.Load() != 1 {
+			t.Errorf("HTTP %d: expected %v, got %v", tc.status, tc.want, err)
+		}
 	}
 }

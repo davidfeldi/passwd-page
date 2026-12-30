@@ -120,6 +120,69 @@ func TestExpiry(t *testing.T) {
 	}
 }
 
+func TestExpiryWhileWaitingForConnection(t *testing.T) {
+	store := newTestStore(t)
+	store.db.SetMaxOpenConns(1)
+	ctx := context.Background()
+	expires := time.Now().Add(1500 * time.Millisecond).Truncate(time.Second)
+	var ids []string
+	for _, burn := range []bool{true, false} {
+		id, err := store.Create(ctx, CreateParams{
+			Format: V3, Ciphertext: []byte("fixture"), BurnAfterRead: burn, ExpiresAt: expires,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+
+	// Queue both reads while the rows are still live, then let SQLite
+	// execute the statements only once the rows have expired.
+	conn, err := store.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	for _, id := range ids {
+		go func() {
+			if secret, err := store.Get(ctx, id); err != nil || secret != nil {
+				t.Error("queued retrieval did not respect expiry", err)
+			}
+			done <- struct{}{}
+		}()
+	}
+	time.Sleep(time.Until(expires) + 10*time.Millisecond)
+	queued := store.db.Stats().WaitCount
+	conn.Close()
+	for range ids {
+		<-done
+	}
+	if queued != int64(len(ids)) {
+		t.Fatal("reads did not queue for the held connection")
+	}
+	if n, err := store.Cleanup(ctx); err != nil || n != len(ids) {
+		t.Fatal("expired records should remain until cleanup", err)
+	}
+}
+
+func TestWALSyncsCommitsOnEveryConnection(t *testing.T) {
+	store := newTestStore(t)
+	for range 2 {
+		conn, err := store.db.Conn(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close() // Keep both connections open to exercise the pool.
+		var syncLevel int
+		if err := conn.QueryRowContext(context.Background(), "PRAGMA synchronous").Scan(&syncLevel); err != nil {
+			t.Fatal(err)
+		}
+		if syncLevel != 2 { // SQLITE synchronous=FULL
+			t.Fatalf("synchronous = %d, want FULL", syncLevel)
+		}
+	}
+}
+
 func TestCleanup(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()

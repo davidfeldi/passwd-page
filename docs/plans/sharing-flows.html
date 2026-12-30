@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>passwd.page · Sharing flow mock</title>
+<style>
+*{box-sizing:border-box}html{color-scheme:dark;--mint:#60efb9;--line:#ffffff20;--sub:#a8bdb4;--mono:"SFMono-Regular",Menlo,monospace}
+body{margin:0;color:#eff9f5;background:#070c0b;font:16px/1.52 "Avenir Next","Segoe UI",sans-serif}
+header,main,footer{max-width:1180px;margin:auto;padding:0 5%}header,footer,.brand,.row,.file,.tabs,.detail{display:flex;align-items:center}
+header,footer,.row{justify-content:space-between;gap:14px}header{height:88px}.brand{gap:10px;font-weight:700;font-size:19px;letter-spacing:-.6px}
+svg{stroke:var(--mint);fill:none;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+.kicker,small,.tag,nav span,code,pre{font-family:var(--mono)}.kicker,small,.tag{font-size:11px;text-transform:uppercase;letter-spacing:.11em}.kicker,nav span,small{color:var(--sub)}
+main{display:grid;grid-template-columns:254px 1fr;gap:38px;align-items:center;min-height:calc(100vh - 160px)}
+h1,h2,p{margin:0}h1{font-size:31px;letter-spacing:-1.3px;line-height:1.18;margin-bottom:24px}h2{font-size:29px;letter-spacing:-1px;line-height:1.16;margin:14px 0 12px}p{color:var(--sub);font-size:15px}
+nav{display:grid;gap:4px}button{font:inherit;font-weight:650;cursor:pointer;border:0;background:transparent;color:inherit;padding:0;transition:background .15s, color .15s}
+nav button{text-align:left;padding:13px 12px;color:#bccbc5;border-radius:10px;font-size:14px;font-weight:550}nav span{font-size:11px;margin-right:16px}nav button[aria-current=true]{background:#15352b;color:var(--mint)}nav button[aria-current=true] span{color:var(--mint)}
+button:hover{background:#ffffff0d}button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid var(--mint);outline-offset:4px}
+.stage{min-width:0;grid-template-columns:minmax(0,1fr);border:1px solid var(--line);background:radial-gradient(ellipse at 68% 36%,#123f3288,transparent 57%),radial-gradient(ellipse at 8% 91%,#183b4488,transparent 48%),radial-gradient(#ffffff10 1px,transparent 1px) 0 0/18px 18px,#080f0d;border-radius:26px;display:grid;align-items:center;justify-items:center;min-height:630px;padding:52px 24px 30px;position:relative}
+.stage>small{position:absolute;top:23px;left:26px}.tag{color:var(--mint);display:flex;align-items:center;gap:8px}.tag:before{content:"";width:7px;height:7px;background:currentColor;border-radius:50%}
+.card{width:min(100%,428px);min-width:0;padding:32px;border-radius:22px;border:1px solid #ffffff29;background:linear-gradient(130deg,#182821f5,#0e1715fa 85%);box-shadow:0 25px 70px #0007,inset 0 1px #ffffff0f}
+.card[hidden]{display:none}.field,.file,pre{margin:20px 0 14px;padding:14px 16px;border-radius:12px;background:#060c0b99;border:1px solid var(--line);font:14px/1.55 var(--mono);overflow-wrap:anywhere}
+.file{gap:14px}.file span{font:13px/1.6 var(--mono);color:var(--sub);display:block}.file b{color:#f3fffa}
+.detail{gap:9px;font-size:14px;font-weight:600;margin:16px 0 10px}input{accent-color:var(--mint);width:17px;height:17px;margin:0}
+.primary,.secondary{display:block;width:100%;margin-top:21px;border-radius:12px;padding:13px 12px;font-size:15px}.primary{color:#062219;background:var(--mint)}.primary:hover{background:#93ffcf}.secondary{border:1px solid #ffffff30;margin-top:9px}
+.note{border-left:2px solid #e4bc72;padding-left:13px;color:#ecd5ab;font-size:14px;margin-top:20px}.muted{font-size:13px}.red{color:#ffada2}.row{font-size:14px}.row+.row{margin-top:12px}.row span{color:var(--sub)}.rule{border-top:1px solid var(--line);margin:20px 0}.mint,a{color:var(--mint)}footer{min-height:72px;font-size:13px;color:var(--sub)}a{text-decoration:none}
+pre{white-space:pre-wrap;font-size:13px;line-height:1.8}#steps{padding:10px 12px;font-size:13px;color:var(--sub)}#steps b{color:#e8fff5}
+@media(max-width:830px){main{grid-template-columns:minmax(0,1fr);gap:18px}aside{min-width:0}header{height:72px}h1{font-size:24px;margin-bottom:12px}nav{display:flex;overflow:auto;padding:4px 0}nav button{white-space:nowrap;padding:10px}nav span{margin-right:7px}.stage{min-height:530px;padding:56px 14px 30px;grid-template-columns:minmax(0,1fr)}.card{padding:23px}#steps{display:none}footer{font-size:12px;flex-wrap:wrap;padding-block:14px}.kicker{font-size:10px}h2{font-size:25px}}
+@media print{body{background:white;color:black}header,aside,footer,.stage>small{display:none}main,.stage{display:block;min-height:0;background:none;padding:0;border:none}.card,.card[hidden]{display:block;break-inside:avoid;margin:0 auto 18px;background:#0c1915;color:white;print-color-adjust:exact;box-shadow:none}}
+</style>
+<header>
+<div class="brand"><svg width="24" height="26" viewBox="0 0 24 26" aria-hidden="true"><rect x="3" y="11" width="18" height="13" rx="4"/><path d="M7 11V7a5 5 0 0 1 10 0v4M12 16v3"/></svg>passwd.page</div>
+<span class="kicker">Design preview · offline</span>
+</header>
+<main>
+<aside>
+<h1>Sharing flows</h1>
+<nav aria-label="Preview a state">
+<button data-page="1"><span>01</span>Create a link</button>
+<button data-page="2"><span>02</span>Link ready</button>
+<button data-page="3"><span>03</span>Before reveal</button>
+<button data-page="4"><span>04</span>Interrupted read</button>
+<button data-page="5"><span>05</span>Local retry</button>
+<button data-page="6"><span>06</span>Save a file</button>
+<button data-page="7"><span>07</span>Agent receipt</button>
+</nav>
+<div id="steps">Select a state or use the buttons in the preview.</div>
+</aside>
+<div class="stage">
+<small id="caption">Sender</small>
+<div class="card" data-title="Sender · B / L / P">
+<div class="tag">On this device</div>
+<h2>Share a file</h2>
+<div class="file"><svg width="26" height="32" viewBox="0 0 26 32" aria-hidden="true"><path d="M4 2h11l7 7v21H4zM15 2v8h7M9 17h8M9 22h5"/></svg><div><b>project.bin</b><span>36 KiB</span></div></div>
+<div class="row"><span>Expires in</span><b>24 hours</b></div>
+<div class="row"><span>Available for</span><b>One retrieval</b></div>
+<div class="rule"></div>
+<label class="detail"><input id="protect" type="checkbox" checked> Require a passphrase</label>
+<div id="choice"><p class="muted">Send it separately from the link.</p><div class="field">••••••••••••</div><p class="muted mint">Passphrases match.</p></div>
+<p id="ordinary" class="muted" hidden>Anyone with the full link can retrieve the file.</p>
+<button class="primary" data-page="2">Create secret link</button>
+</div>
+<div class="card" data-title="Sender · B / G / P" hidden>
+<div class="tag">Share created</div>
+<h2>Your link is ready</h2>
+<p>Copy the entire link, including everything after the #.</p>
+<div class="field">https://example.invalid/s/…<span class="mint">#…</span></div>
+<div class="row"><span>Expires</span><b>31 Dec · 18:30 UTC</b></div>
+<p class="note" data-protected>Send the passphrase through a separate channel.</p>
+<button class="primary" data-page="3">Preview recipient view →</button>
+<button class="secondary" data-page="1">Create another</button>
+</div>
+<div class="card" data-title="Recipient · G / M" hidden>
+<div class="tag">Ready to retrieve</div>
+<h2>Someone shared a file</h2>
+<p>The file is still on the server. Opening this page doesn’t retrieve it.</p>
+<div data-protected><div class="detail">Passphrase</div><div class="field">••••••••••••</div></div>
+<p class="note">For a one-time link, retrieving the file removes the server copy. Keep this tab open until you’ve saved it.</p>
+<button class="primary" data-page="6">Retrieve file</button>
+<button class="secondary" data-page="4">Preview interrupted transfer</button>
+</div>
+<div class="card" data-title="Recipient · G" hidden>
+<div class="tag red">Transfer interrupted</div>
+<h2>We didn’t receive the file</h2>
+<p>The server may already have removed its copy. We didn’t try again automatically.</p>
+<p class="note">For a one-time link, ask the sender to create a new one.</p>
+<button class="primary" data-page="1">Return to sharing</button>
+</div>
+<div class="card" data-title="Recipient · M / P" hidden>
+<div class="tag">Encrypted file received</div>
+<h2>Try the passphrase again</h2>
+<p>The encrypted file is in this tab. You can unlock it here without retrieving it again.</p>
+<div class="field">••••••••••••</div>
+<p class="red muted">That passphrase didn’t unlock the file.</p>
+<p class="note">Keep this tab open. Reloading may lose your only copy.</p>
+<button class="primary" data-page="6">Unlock on this device</button>
+</div>
+<div class="card" data-title="Recipient · B / L" hidden>
+<div class="tag">File unlocked</div>
+<h2>Save your file</h2>
+<div class="file"><div><b>project.bin</b><span>36 KiB · binary file</span></div></div>
+<p>The one-time link has been used. You can save another copy from this tab until you clear it.</p>
+<button id="save" class="primary">Save file</button>
+<button class="secondary" id="clear">Clear from this tab</button>
+<p id="saved" aria-live="polite" class="muted"></p>
+</div>
+<div class="card" data-title="MCP host · E / H / K" hidden>
+<div class="tag">Restricted delivery</div>
+<h2>File saved locally</h2>
+<p>The tool returned a receipt. The file contents stay out of this tool result.</p>
+<pre><span class="mint">deliver_secret</span>
+{
+  "saved": true,
+  "bytes": 36864
+}</pre>
+<p class="muted">Your agent host may retain input links. Other tools with file access may still read the saved file.</p>
+<button class="secondary" data-page="1">Back to sender</button>
+</div>
+</div>
+</main>
+<footer><span>Sample data only. Passphrase controls appear after review in P.</span><a href="sharing-reliability.md">Implementation plan ↗</a></footer>
+<script>
+const find=s=>document.querySelector(s),all=s=>document.querySelectorAll(s)
+function mode(){
+  const on=find('#protect').checked
+  all('[data-protected],#choice').forEach(el=>el.hidden=!on)
+  find('#ordinary').hidden=on
+}
+function show(i){
+  if(i===5){find('#protect').checked=true;mode()}
+  all('.card').forEach((card,n)=>{
+    card.hidden=n!==i-1
+    if(!card.hidden)find('#caption').textContent='0'+i+'  /  '+card.dataset.title
+  })
+  all('nav button').forEach(el=>el.setAttribute('aria-current',String(+el.dataset.page===i)))
+  find('#saved').textContent=''
+}
+find('#protect').onchange=mode
+all('[data-page]').forEach(el=>el.onclick=()=>show(+el.dataset.page))
+find('#clear').onclick=()=>show(1)
+find('#save').onclick=()=>find('#saved').textContent='Preview only. No data was downloaded.'
+show(1)
+</script>
+</html>

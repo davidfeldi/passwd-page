@@ -5,8 +5,8 @@ contributions are welcome — bug fixes, features, docs, and security reports.
 
 ## Ground rules
 
-- **Keep dependencies minimal.** 1 Go dependency (`go-sqlite3`), 0 frontend
-  runtime deps. New deps need a strong justification.
+- **Keep dependencies minimal.** 1 Go dependency (`go-sqlite3`), 1 frontend
+  runtime dependency (`qrcode`). New deps need a strong justification.
 - **Never weaken the zero-knowledge model.** The server must never see plaintext
   or keys. If a change could let the server decrypt secrets, it won't be merged.
 - **Match the surrounding style.** `gofmt` for Go, Prettier defaults for
@@ -14,14 +14,15 @@ contributions are welcome — bug fixes, features, docs, and security reports.
 
 ## Local setup
 
-Requires **Go 1.22+** and **Node 18+**.
+Release builds use **Go 1.26** with a C compiler and **Node 22**. The module retains the Go 1.22 language level. The end-to-end suite uses Python 3 with sqlite3 for disposable expiry fixtures and Unix test helpers.
 
 ```bash
 git clone https://github.com/davidfeldi/passwd-page
 cd passwd-page
 
 # Build the frontend (required before building/running the server)
-cd frontend && npm install && npm run build && cd ..
+make install-deps
+make frontend
 
 # Run the server with the embedded frontend
 go run ./cmd/passwd-server -port 8080 -db /tmp/passwd-dev.db
@@ -43,12 +44,29 @@ go test ./...
 # Frontend crypto tests (vitest)
 cd frontend && npx vitest run && cd ..
 
-# End-to-end tests (Playwright; needs a running server)
-go run ./cmd/passwd-server -port 9876 -db /tmp/test.db &
-cd e2e && npm install && npx playwright test
+# End-to-end tests (each starts its own loopback server and disposable database)
+(cd e2e && npx playwright install chromium)
+make e2e
 ```
 
-Please make sure `go test ./...` and `vitest` pass before opening a PR.
+Run `make test e2e` for a complete feature. CI also runs the race detector, vet,
+a container replacement check and a previous-reader check. To include the
+v3.0.3 CLI and old-server rollback tests locally, use a checkout containing
+that tag and run the following from the repository root.
+
+```sh
+previous=$(./e2e/build-previous.sh)
+PASSWD_PREVIOUS_CLI="$previous/passwd" PASSWD_PREVIOUS_SERVER="$previous/passwd-server" make test e2e
+```
+
+The script builds the historical CLI and HTTP API in a new temporary directory.
+It substitutes a loopback listener and placeholder static index for the old
+server. Tests use disposable data. CI rehearses packaging on Linux amd64 with publication disabled.
+On release tags, GoReleaser prepares a draft. The workflow checks archive
+contents, versions, readiness and embedded HTML. Publication uses the draft
+ID only after every uploaded file, including the checksum list, matches the
+local build. Update the Homebrew formula
+path in the workflow if a GoReleaser upgrade changes its output layout.
 
 ## Pull request workflow
 
@@ -62,9 +80,9 @@ Keep PRs focused — one logical change per PR is much easier to review.
 
 ## Reporting security issues
 
-Please do **not** open a public issue for a vulnerability that could expose
-secrets. Email the maintainer (see the GitHub profile) with details and a repro,
-and allow reasonable time to patch before disclosure.
+Use the [private reporting form](https://github.com/davidfeldi/passwd-page/security/advisories/new).
+Read the [security policy](SECURITY.md) for supported releases and disclosure
+guidance. Keep sensitive reports out of public issues and pull requests.
 
 ## Reporting bugs / requesting features
 

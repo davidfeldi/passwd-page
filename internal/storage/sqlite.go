@@ -3,9 +3,11 @@ package storage
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -22,7 +24,8 @@ const (
 			expires_at      DATETIME NOT NULL,
 			created_at      DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
 			views           INTEGER NOT NULL DEFAULT 0,
-			type            TEXT
+			type            TEXT,
+			revoke_digest   BLOB
 		);
 		CREATE INDEX IF NOT EXISTS idx_secrets_expires_at ON secrets(expires_at);
 		CREATE TABLE IF NOT EXISTS counters (
@@ -34,16 +37,16 @@ const (
 		INSERT OR IGNORE INTO counters (key, value) VALUES ('total_expired', 0);
 	`
 
-	// addTypeColumnSQL adds the `type` column to existing databases. It is
-	// idempotent: we ignore "duplicate column name" errors when the column
-	// already exists (e.g. on freshly created tables via createTableSQL).
-	addTypeColumnSQL = `ALTER TABLE secrets ADD COLUMN type TEXT`
+	insertSQL = `INSERT INTO secrets (id, ciphertext, burn_after_read, expires_at, created_at, type, revoke_digest) VALUES (?, ?, ?, ?, ?, ?, ?)`
 
-	insertSQL = `INSERT INTO secrets (id, ciphertext, burn_after_read, expires_at, created_at, type) VALUES (?, ?, ?, ?, ?, ?)`
+	// Evaluate expiry after waiting for a connection and the SQLite write lock.
+	liveSQL = `expires_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
 
-	getBurnSQL = `DELETE FROM secrets WHERE id = ? AND burn_after_read = 1 AND expires_at > ? RETURNING id, ciphertext, burn_after_read, expires_at, created_at, views, COALESCE(type, '')`
+	revokeSQL = `DELETE FROM secrets WHERE id = ? AND revoke_digest = ? AND ` + liveSQL
 
-	getNormalSQL = `UPDATE secrets SET views = views + 1 WHERE id = ? AND burn_after_read = 0 AND expires_at > ? RETURNING id, ciphertext, burn_after_read, expires_at, created_at, views, COALESCE(type, '')`
+	returnSecretSQL = ` RETURNING id, ciphertext, burn_after_read, expires_at, created_at, views, COALESCE(type, '')`
+	getBurnSQL      = `DELETE FROM secrets WHERE id = ? AND burn_after_read = 1 AND ` + liveSQL + returnSecretSQL
+	getNormalSQL    = `UPDATE secrets SET views = views + 1 WHERE id = ? AND burn_after_read = 0 AND ` + liveSQL + returnSecretSQL
 
 	deleteSQL = `DELETE FROM secrets WHERE id = ?`
 
@@ -52,6 +55,7 @@ const (
 
 // SQLiteStore implements Store using SQLite.
 type SQLiteStore struct {
+	path        string
 	db          *sql.DB
 	stmtInsert  *sql.Stmt
 	stmtBurn    *sql.Stmt
@@ -63,7 +67,8 @@ type SQLiteStore struct {
 // NewSQLiteStore creates a new SQLite-backed store.
 // The database file is created if it does not exist.
 func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
-	db, err := sql.Open("sqlite3", dbPath+"?_journal_mode=WAL&_busy_timeout=5000&_synchronous=NORMAL&_foreign_keys=ON&cache=shared")
+	// Sync each commit before acknowledging a burn or cancellation.
+	db, err := sql.Open("sqlite3", dbPath+"?_journal_mode=WAL&_busy_timeout=5000&_synchronous=FULL&_foreign_keys=ON&cache=shared")
 	if err != nil {
 		return nil, fmt.Errorf("open db: %w", err)
 	}
@@ -87,15 +92,19 @@ func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 		return nil, fmt.Errorf("create table: %w", err)
 	}
 
-	// Idempotent migration: add the `type` column to pre-existing databases.
-	// SQLite raises "duplicate column name" when the column already exists —
-	// safe to ignore so this runs on every startup.
-	if _, err := db.Exec(addTypeColumnSQL); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
-		db.Close()
-		return nil, fmt.Errorf("add type column: %w", err)
+	// Keep old rows readable and without revocation grants. SQLite lacks
+	// ADD COLUMN IF NOT EXISTS, so ignore only the duplicate column error.
+	for _, migration := range []string{
+		"ALTER TABLE secrets ADD COLUMN type TEXT",
+		"ALTER TABLE secrets ADD COLUMN revoke_digest BLOB",
+	} {
+		if _, err := db.Exec(migration); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+			db.Close()
+			return nil, fmt.Errorf("migrate secrets: %w", err)
+		}
 	}
 
-	s := &SQLiteStore{db: db}
+	s := &SQLiteStore{db: db, path: dbPath}
 
 	// Prepare statements
 	s.stmtInsert, err = db.Prepare(insertSQL)
@@ -127,18 +136,22 @@ func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 	return s, nil
 }
 
-// generateID creates a 32-character hex string from 16 cryptographically random bytes.
-func generateID() (string, error) {
+// Keep the full ID in the primary key so legacy lookups never match new records.
+func generateID(format ShareFormat) (string, error) {
+	prefix, ok := format.IDPrefix()
+	if !ok {
+		return "", fmt.Errorf("unknown share format")
+	}
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return "", fmt.Errorf("generate id: %w", err)
 	}
-	return hex.EncodeToString(b), nil
+	return prefix + hex.EncodeToString(b), nil
 }
 
 // Create stores a new secret and returns its generated ID.
 func (s *SQLiteStore) Create(ctx context.Context, params CreateParams) (string, error) {
-	id, err := generateID()
+	id, err := generateID(params.Format)
 	if err != nil {
 		return "", err
 	}
@@ -151,12 +164,16 @@ func (s *SQLiteStore) Create(ctx context.Context, params CreateParams) (string, 
 		secretType = "text"
 	}
 
-	_, err = s.stmtInsert.ExecContext(ctx, id, params.Ciphertext, params.BurnAfterRead, expiresAt, now, secretType)
+	var digest []byte
+	if params.Format != Legacy && params.RevokeDigest != nil {
+		digest = params.RevokeDigest[:]
+	}
+	_, err = s.stmtInsert.ExecContext(ctx, id, params.Ciphertext, params.BurnAfterRead, expiresAt, now, secretType, digest)
 	if err != nil {
 		return "", fmt.Errorf("insert secret: %w", err)
 	}
 
-	s.db.ExecContext(ctx, `UPDATE counters SET value = value + 1 WHERE key = 'total_created'`)
+	s.incrementCounter(ctx, "total_created", 1)
 
 	return id, nil
 }
@@ -196,25 +213,34 @@ func scanSecret(row *sql.Row) (*Secret, error) {
 // For normal secrets, the view counter is incremented.
 // Returns (nil, nil) if the secret does not exist or has expired.
 func (s *SQLiteStore) Get(ctx context.Context, id string) (*Secret, error) {
-	now := time.Now().UTC().Format(time.RFC3339)
-
 	// Try burn-after-read first (DELETE ... RETURNING)
-	sec, err := scanSecret(s.stmtBurn.QueryRowContext(ctx, id, now))
+	sec, err := scanSecret(s.stmtBurn.QueryRowContext(ctx, id))
 	if err != nil {
 		return nil, err
 	}
 	if sec != nil {
-		s.db.ExecContext(ctx, `UPDATE counters SET value = value + 1 WHERE key = 'total_burned'`)
+		s.incrementCounter(ctx, "total_burned", 1)
 		return sec, nil
 	}
 
 	// Try normal get (UPDATE ... RETURNING)
-	sec, err = scanSecret(s.stmtNormal.QueryRowContext(ctx, id, now))
+	sec, err = scanSecret(s.stmtNormal.QueryRowContext(ctx, id))
 	if err != nil {
 		return nil, err
 	}
 
 	return sec, nil
+}
+
+// Revoke competes with the one-time DELETE ... RETURNING in Get. The ID
+// includes the validated format prefix. No ciphertext is read or returned.
+func (s *SQLiteStore) Revoke(ctx context.Context, id string, digest [sha256.Size]byte) (bool, error) {
+	result, err := s.db.ExecContext(ctx, revokeSQL, id, digest[:])
+	if err != nil {
+		return false, fmt.Errorf("revoke secret: %w", err)
+	}
+	count, err := result.RowsAffected()
+	return count == 1, err
 }
 
 // Delete removes a secret by ID. No error if it doesn't exist.
@@ -241,10 +267,22 @@ func (s *SQLiteStore) Cleanup(ctx context.Context) (int, error) {
 	}
 
 	if count > 0 {
-		s.db.ExecContext(ctx, `UPDATE counters SET value = value + ? WHERE key = 'total_expired'`, count)
+		s.incrementCounter(ctx, "total_expired", count)
 	}
 
 	return int(count), nil
+}
+
+// Counters are approximate. A failed metric update must never turn a
+// successful one-time retrieval into an error or trigger another read.
+func (s *SQLiteStore) incrementCounter(ctx context.Context, key string, delta int64) {
+	result, err := s.db.ExecContext(ctx, `UPDATE counters SET value = value + ? WHERE key = ?`, delta, key)
+	if err == nil {
+		if n, err := result.RowsAffected(); err == nil && n == 1 {
+			return
+		}
+	}
+	slog.Warn("counter update failed", "counter", key)
 }
 
 // Stats returns anonymous usage counters.
@@ -252,7 +290,7 @@ func (s *SQLiteStore) Stats(ctx context.Context) (*Stats, error) {
 	stats := &Stats{}
 
 	// Active secrets count
-	row := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM secrets WHERE expires_at > ?`, time.Now().UTC().Format(time.RFC3339))
+	row := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM secrets WHERE `+liveSQL)
 	if err := row.Scan(&stats.ActiveSecrets); err != nil {
 		return nil, fmt.Errorf("count active: %w", err)
 	}
@@ -280,6 +318,9 @@ func (s *SQLiteStore) Stats(ctx context.Context) (*Stats, error) {
 		}
 	}
 
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate counters: %w", err)
+	}
 	return stats, nil
 }
 

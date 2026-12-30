@@ -1,3 +1,5 @@
+// Package client transports opaque ciphertext. Callers keep links, keys and
+// decrypted payloads outside this package.
 package client
 
 import (
@@ -6,11 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
-	"net/url"
-	"os"
-	"strings"
 	"time"
+
+	"github.com/davidfeldi/passwd-page/internal/protocol"
 )
 
 const (
@@ -19,171 +21,202 @@ const (
 	defaultTimeout   = 10 * time.Second
 )
 
-// Sentinel errors returned by Client methods.
 var (
-	ErrNotFound    = errors.New("secret not found")
-	ErrRateLimited = errors.New("rate limited")
-	ErrServerError = errors.New("server error")
+	ErrWritesDisabled     = errors.New("new links are paused on this server")
+	ErrStorageUnavailable = errors.New("server storage unavailable")
+	ErrInvalidRequest     = errors.New("invalid request")
+	ErrInvalidGrant       = errors.New("invalid cancellation grant")
+	ErrInvalidTTL         = errors.New("invalid TTL")
+	ErrInvalidType        = errors.New("invalid secret type")
+	ErrMediaType          = errors.New("unsupported media type")
+	ErrNotFound           = errors.New("secret not found")
+	ErrRateLimited        = errors.New("rate limited")
+	ErrServerError        = errors.New("server error")
+	ErrInvalidResponse    = errors.New("invalid server response")
+	ErrRequestTooLarge    = errors.New("encoded request exceeds the server size limit")
 )
 
-// Client is an HTTP client for the passwd.page API.
 type Client struct {
 	baseURL    string
 	httpClient *http.Client
 }
 
-// NewClient creates an API client. If serverURL is empty, it checks the
-// PASSWD_SERVER environment variable, then falls back to https://passwd.page.
 func NewClient(serverURL string) *Client {
-	if serverURL == "" {
-		serverURL = os.Getenv("PASSWD_SERVER")
-	}
-	if serverURL == "" {
-		serverURL = defaultServerURL
-	}
-	// Enforce HTTPS for non-localhost servers to prevent credential interception.
-	if u, err := url.Parse(serverURL); err == nil {
-		host := strings.Split(u.Hostname(), ":")[0]
-		isLocal := host == "localhost" || host == "127.0.0.1" || host == "::1"
-		if u.Scheme == "http" && !isLocal {
-			fmt.Fprintf(os.Stderr, "warning: PASSWD_SERVER uses http:// for non-localhost host %q; secrets may be intercepted\n", u.Host)
-		}
-	}
+	// Leave an invalid server unconfigured. Request methods fail before I/O.
+	base, _ := ResolveServer(serverURL)
 	return &Client{
-		baseURL: serverURL,
+		baseURL: base,
 		httpClient: &http.Client{
 			Timeout: defaultTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
 	}
 }
 
-// createRequest is the JSON body for POST /api/secrets.
-type createRequest struct {
-	Ciphertext    string `json:"ciphertext"`
-	ExpiresIn     string `json:"expiresIn"`
-	BurnAfterRead bool   `json:"burnAfterRead"`
-	Type          string `json:"type,omitempty"`
-}
-
-// createResponse is the JSON response for a successful secret creation.
-type createResponse struct {
-	ID        string `json:"id"`
-	ExpiresAt string `json:"expiresAt"`
-}
-
-// getResponse is the JSON response for a successful secret retrieval.
-type getResponse struct {
-	Ciphertext    string `json:"ciphertext"`
-	BurnAfterRead bool   `json:"burnAfterRead"`
-	Type          string `json:"type"`
-}
-
-// errorResponse matches the server's structured error format.
-type errorResponse struct {
-	Error struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-	} `json:"error"`
-}
-
-// CreateSecret posts an encrypted secret to the server.
-// Returns the secret ID and expiry time.
-//
-// Deprecated callers may keep using this; prefer CreateSecretWithType when
-// a schema hint is known. An empty secretType is omitted from the wire
-// payload (server defaults to "text").
-func (c *Client) CreateSecret(ctx context.Context, ciphertext string, expiresIn string, burnAfterRead bool) (id string, expiresAt string, err error) {
+func (c *Client) CreateSecret(ctx context.Context, ciphertext string, expiresIn string, burnAfterRead bool) (string, string, error) {
 	return c.CreateSecretWithType(ctx, ciphertext, expiresIn, burnAfterRead, "")
 }
 
-// CreateSecretWithType is like CreateSecret but includes the optional type hint.
-func (c *Client) CreateSecretWithType(ctx context.Context, ciphertext string, expiresIn string, burnAfterRead bool, secretType string) (id string, expiresAt string, err error) {
-	body, err := json.Marshal(createRequest{
-		Ciphertext:    ciphertext,
-		ExpiresIn:     expiresIn,
-		BurnAfterRead: burnAfterRead,
-		Type:          secretType,
-	})
-	if err != nil {
-		return "", "", fmt.Errorf("marshal request: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/secrets", bytes.NewReader(body))
-	if err != nil {
-		return "", "", fmt.Errorf("create request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", userAgent)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return "", "", fmt.Errorf("send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if err := checkStatus(resp); err != nil {
-		return "", "", err
-	}
-
-	var result createResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return "", "", fmt.Errorf("decode response: %w", err)
-	}
-	return result.ID, result.ExpiresAt, nil
+func (c *Client) CreateSecretWithType(ctx context.Context, ciphertext string, expiresIn string, burnAfterRead bool, secretType string) (string, string, error) {
+	result, err := c.create(ctx, "/api/secrets", protocol.CreateRequest{Ciphertext: ciphertext, ExpiresIn: expiresIn, BurnAfterRead: &burnAfterRead, Type: secretType})
+	return result.ID, result.ExpiresAt, err
 }
 
-// GetSecret retrieves an encrypted secret by ID.
-// Returns the ciphertext and burn-after-read flag.
-func (c *Client) GetSecret(ctx context.Context, id string) (ciphertext string, burnAfterRead bool, err error) {
-	ciphertext, burnAfterRead, _, err = c.GetSecretWithType(ctx, id)
-	return
+// CreateV3 sends no type hint. The receiver obtains it from the encrypted payload.
+func (c *Client) CreateV3(ctx context.Context, ciphertext, expiresIn string, burnAfterRead bool) (protocol.CreateResponse, error) {
+	return c.create(ctx, "/api/v3/secrets", protocol.CreateRequest{Ciphertext: ciphertext, ExpiresIn: expiresIn, BurnAfterRead: &burnAfterRead})
 }
 
-// GetSecretWithType is like GetSecret but also returns the optional type hint.
-// When the server returns an empty/missing type, the caller receives "text".
-func (c *Client) GetSecretWithType(ctx context.Context, id string) (ciphertext string, burnAfterRead bool, secretType string, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/secrets/"+id, nil)
+func (c *Client) create(ctx context.Context, path string, input protocol.CreateRequest) (protocol.CreateResponse, error) {
+	body, err := json.Marshal(input)
 	if err != nil {
-		return "", false, "", fmt.Errorf("create request: %w", err)
+		return protocol.CreateResponse{}, err
 	}
-	req.Header.Set("User-Agent", userAgent)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return "", false, "", fmt.Errorf("send request: %w", err)
+	// Decode the optional grant separately. An unusable grant must not
+	// discard a valid recipient link after a successful upload.
+	var result struct {
+		protocol.CreateResponse
+		Token json.RawMessage `json:"revokeToken"`
 	}
-	defer resp.Body.Close()
+	if err := c.request(ctx, http.MethodPost, path, body, "", &result); err != nil {
+		return protocol.CreateResponse{}, err
+	}
+	if len(result.Token) != 0 {
+		_ = json.Unmarshal(result.Token, &result.RevokeToken)
+	}
+	return result.CreateResponse, nil
+}
 
-	if err := checkStatus(resp); err != nil {
+func (c *Client) GetSecret(ctx context.Context, id string) (string, bool, error) {
+	ct, burn, _, err := c.GetSecretWithType(ctx, id)
+	return ct, burn, err
+}
+
+func (c *Client) GetSecretWithType(ctx context.Context, id string) (string, bool, string, error) {
+	if !protocol.ValidID(id, protocol.Legacy) {
+		return "", false, "", ErrInvalidRequest
+	}
+	var result protocol.GetResponse
+	if err := c.request(ctx, http.MethodGet, "/api/secrets/"+id, nil, "", &result); err != nil {
 		return "", false, "", err
 	}
-
-	var result getResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return "", false, "", fmt.Errorf("decode response: %w", err)
+	if !protocol.ValidType(result.Type) {
+		result.Type = "text"
 	}
-	t := result.Type
-	if t == "" {
-		t = "text"
-	}
-	return result.Ciphertext, result.BurnAfterRead, t, nil
+	return result.Ciphertext, result.BurnAfterRead, result.Type, nil
 }
 
-// checkStatus maps non-2xx HTTP responses to sentinel errors.
-func checkStatus(resp *http.Response) error {
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return nil
+func (c *Client) ConsumeV3(ctx context.Context, id string) (string, error) {
+	if !protocol.ValidID(id, protocol.V3) {
+		return "", ErrInvalidRequest
 	}
+	var result protocol.GetResponse
+	err := c.request(ctx, http.MethodPost, "/api/v3/secrets/"+id+"/consume", nil, "", &result)
+	return result.Ciphertext, err
+}
+
+func (c *Client) Revoke(ctx context.Context, id, token string) error {
+	var version string
+	switch {
+	case protocol.ValidID(id, protocol.V3):
+		version = "v3"
+	case protocol.ValidID(id, protocol.Protected):
+		version = "v3p"
+	default:
+		return ErrInvalidGrant
+	}
+	if !protocol.ValidRevokeToken(token) {
+		return ErrInvalidGrant
+	}
+	return c.request(ctx, http.MethodPost, "/api/"+version+"/secrets/"+id+"/revoke", nil, token, nil)
+}
+
+func (c *Client) request(ctx context.Context, method, path string, body []byte, token string, result any) error {
+	if c.baseURL == "" {
+		return ErrInvalidOrigin
+	}
+	if len(body) > protocol.MaxRequestBytes {
+		return ErrRequestTooLarge
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bytes.NewReader(body))
+	if err != nil {
+		return ErrInvalidRequest
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	} else if method == http.MethodPost {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("User-Agent", userAgent)
+
+	// Never return a URL error or copy an untrusted response body into tool
+	// diagnostics. A one-time read can already be spent when transport fails.
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("could not reach server")
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusNoContent:
+		if token != "" {
+			return nil
+		}
+		return ErrInvalidResponse
+	case http.StatusOK, http.StatusCreated:
+		if token != "" {
+			return ErrInvalidResponse
+		}
+	default:
+		return responseError(resp)
+	}
+	// Allow enough space for base64 and response metadata.
+	const limit = protocol.MaxRequestBytes + 1024
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || len(data) > limit || json.Unmarshal(data, result) != nil {
+		return ErrInvalidResponse
+	}
+	return nil
+}
+
+// Only recognize a code with the expected HTTP status. Never forward server text.
+func responseError(resp *http.Response) error {
 	switch resp.StatusCode {
 	case http.StatusNotFound:
 		return ErrNotFound
 	case http.StatusTooManyRequests:
 		return ErrRateLimited
-	default:
-		var errResp errorResponse
-		if err := json.NewDecoder(resp.Body).Decode(&errResp); err == nil && errResp.Error.Message != "" {
-			return fmt.Errorf("%w: %s", ErrServerError, errResp.Error.Message)
+	case http.StatusRequestEntityTooLarge:
+		return ErrRequestTooLarge
+	case http.StatusUnsupportedMediaType:
+		return ErrMediaType
+	case http.StatusServiceUnavailable, http.StatusBadRequest:
+		var detail struct{ Error struct{ Code string } }
+		const limit = 4096
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		if err == nil && len(raw) <= limit && json.Unmarshal(raw, &detail) == nil {
+			if resp.StatusCode == http.StatusServiceUnavailable {
+				switch detail.Error.Code {
+				case "writes_disabled":
+					return ErrWritesDisabled
+				case "storage_unavailable":
+					return ErrStorageUnavailable
+				}
+			} else {
+				switch detail.Error.Code {
+				case "invalid_expiry":
+					return ErrInvalidTTL
+				case "invalid_type":
+					return ErrInvalidType
+				case "invalid_request":
+					return ErrInvalidRequest
+				}
+			}
 		}
-		return fmt.Errorf("%w: HTTP %d", ErrServerError, resp.StatusCode)
 	}
+	return fmt.Errorf("%w: HTTP %d", ErrServerError, resp.StatusCode)
 }

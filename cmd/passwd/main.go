@@ -4,12 +4,13 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
-	"github.com/davidfeldi/passwd-page/internal/client"
-	"github.com/davidfeldi/passwd-page/pkg/crypto"
+	"github.com/davidfeldi/passwd-page/internal/localfile"
+	"github.com/davidfeldi/passwd-page/internal/sharing"
 )
 
 var version = "dev"
@@ -22,6 +23,7 @@ Usage:
 Commands:
   create    Encrypt a secret and upload it, printing a one-time link
   get       Fetch and decrypt a secret from a passwd.page link
+  revoke    Cancel future retrievals with a private receipt
   version   Print the client version
   help      Show this help (also: -h, --help)
 
@@ -48,11 +50,15 @@ Encryption happens locally; the server never sees the key or plaintext.
 
 Options:
   -t, --ttl <dur>     Time to live: 5m, 15m, 1h, 24h, 7d, 30d (default: 24h)
-      --type <type>   Secret type: text, file, postgres_url, api_key, ssh_key,
+      --type <type>   Semantic hint: text, file, postgres_url, api_key, ssh_key,
                       env_file, jwt, oauth_token (default: text)
   -f, --file <path>   Read the secret from a file (max 1 MiB)
+      --binary        Read stdin as a file, even when valid UTF-8
   -b, --burn          Burn after reading — destroy on first view (default: on)
       --no-burn       Keep readable until it expires
+      --receipt <path> Save a private cancellation receipt to a new file
+                       Older servers may only return the recipient link
+      --legacy        Create for older servers (older readers can lose file data)
   -s, --server <url>  Override the server URL (default: $PASSWD_SERVER)
   -h, --help          Show this help
 
@@ -65,13 +71,18 @@ Examples:
 const getUsageText = `passwd get — fetch and decrypt a secret from a passwd.page link
 
 Usage:
-  passwd get <url> [options]
+  passwd get [url|-] [options]
+  printf '%s\n' "$LINK" | passwd get --output secret.bin
 
+Read the link from stdin to keep it out of command history and process listings.
 The decryption key is read from the URL fragment (after #) and never sent to
 the server. For non-text secrets a "# type: <type>" hint is printed to stderr,
-so plain redirection (passwd get ... > file) stays clean.
+so plain redirection (passwd get ... > file) stays clean. Files and legacy
+links require --output or redirection because legacy links can contain bytes.
 
 Options:
+  -o, --output <path> Save bytes to a new, private file (- for stdout)
+      --raw           Preserve legacy browser file JSON on export
   -s, --server <url>  Override the server URL (default: derived from the link)
   -h, --help          Show this help
 
@@ -79,10 +90,6 @@ Examples:
   passwd get "https://passwd.page/s/abc123#kG7..."
   passwd get "https://passwd.page/s/abc123#kG7..." > secret.txt
 `
-
-func isHelpFlag(s string) bool {
-	return s == "-h" || s == "--help" || s == "help"
-}
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -108,234 +115,248 @@ func run(args []string) error {
 		return runCreate(args[1:])
 	case "get":
 		return runGet(args[1:])
+	case "revoke":
+		return runRevoke(args[1:])
 	default:
-		return fmt.Errorf("unknown command: %s\nrun \"passwd help\" for usage", args[0])
+		return fmt.Errorf("unknown command\nrun \"passwd help\" for usage")
 	}
-}
-
-// allowedCLITypes lists the secret-type values accepted by `passwd create`.
-// Kept in sync with internal/server/handlers.go.
-var allowedCLITypes = map[string]struct{}{
-	"text":         {},
-	"file":         {},
-	"postgres_url": {},
-	"api_key":      {},
-	"ssh_key":      {},
-	"env_file":     {},
-	"jwt":          {},
-	"oauth_token":  {},
 }
 
 func runCreate(args []string) error {
-	var (
-		ttl        = "24h"
-		burn       = true
-		serverURL  = ""
-		filePath   = ""
-		secret     = ""
-		secretType = "text"
-	)
-
-	// Parse flags manually
-	positional := []string{}
+	var opts sharing.Options
+	var p sharing.Payload
+	var filePath, receiptPath string
+	var binary bool
+	var positional []string
+	// Accept options on either side of the positional secret.
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
+		switch arg := args[i]; arg {
 		case "-h", "--help":
 			fmt.Print(createUsageText)
 			return nil
-		case "--ttl", "-t":
+		case "--ttl", "-t", "--server", "-s", "--file", "-f", "--type", "--receipt":
 			i++
-			if i >= len(args) {
-				return fmt.Errorf("--ttl requires a value")
+			if i == len(args) || args[i] == "" {
+				return fmt.Errorf("%s requires a value", arg)
 			}
-			ttl = args[i]
+			switch arg {
+			case "--ttl", "-t":
+				opts.TTL = args[i]
+			case "--server", "-s":
+				opts.Server = args[i]
+			case "--file", "-f":
+				filePath = args[i]
+			case "--type":
+				p.Type = args[i]
+			case "--receipt":
+				if receiptPath != "" || args[i] == "-" {
+					return fmt.Errorf("provide one file path for --receipt")
+				}
+				receiptPath = args[i]
+			}
+		case "--binary":
+			binary = true
 		case "--burn", "-b":
-			burn = true
+			opts.Reusable = false
 		case "--no-burn":
-			burn = false
-		case "--server", "-s":
-			i++
-			if i >= len(args) {
-				return fmt.Errorf("--server requires a value")
-			}
-			serverURL = args[i]
-		case "--file", "-f":
-			i++
-			if i >= len(args) {
-				return fmt.Errorf("--file requires a value")
-			}
-			filePath = args[i]
-		case "--type":
-			i++
-			if i >= len(args) {
-				return fmt.Errorf("--type requires a value")
-			}
-			secretType = args[i]
+			opts.Reusable = true
+		case "--legacy":
+			opts.Version = "legacy"
 		default:
-			if strings.HasPrefix(args[i], "-") {
-				return fmt.Errorf("unknown flag: %s (run \"passwd create --help\")", args[i])
+			if strings.HasPrefix(arg, "-") {
+				return fmt.Errorf("unknown flag (run \"passwd create --help\")")
 			}
-			positional = append(positional, args[i])
+			positional = append(positional, arg)
 		}
 	}
 
-	// Validate TTL
-	switch ttl {
-	case "5m", "15m", "1h", "24h", "7d", "30d":
-	default:
-		return fmt.Errorf("invalid --ttl value %q (options: 5m, 15m, 1h, 24h, 7d, 30d)", ttl)
+	if receiptPath != "" && opts.Version == "legacy" {
+		return fmt.Errorf("legacy links do not support cancellation receipts")
 	}
-
-	// Validate --type
-	if _, ok := allowedCLITypes[secretType]; !ok {
-		return fmt.Errorf("invalid --type value %q (options: text, file, postgres_url, api_key, ssh_key, env_file, jwt, oauth_token)", secretType)
+	if binary && (len(positional) != 0 || filePath != "") {
+		return fmt.Errorf("--binary requires stdin")
 	}
-
-	// Read secret from: positional arg, --file, or stdin
+	var err error
 	switch {
 	case len(positional) > 0:
-		fmt.Fprintf(os.Stderr, "warning: secret passed as argument is visible in process listings; prefer stdin or --file\n")
-		secret = strings.Join(positional, " ")
+		fmt.Fprintln(os.Stderr, "warning: a positional secret is visible in process listings; prefer stdin or --file")
+		p.Data = []byte(strings.Join(positional, " "))
 	case filePath != "":
-		data, err := os.ReadFile(filePath)
-		if err != nil {
-			return fmt.Errorf("reading file: %w", err)
+		f, openErr := os.Open(filePath)
+		if openErr != nil {
+			return fmt.Errorf("cannot open input file")
 		}
-		secret = string(data)
+		defer f.Close()
+		p.File = true
+		p.Name = filepath.Base(filePath)
+		p.Data, err = sharing.ReadBounded(f)
 	default:
-		// Check if stdin has data
-		stat, err := os.Stdin.Stat()
+		if terminal(os.Stdin) {
+			return fmt.Errorf("pass a secret via stdin or --file")
+		}
+		p.Data, err = sharing.ReadBounded(os.Stdin)
+		p.File = binary || !utf8.Valid(p.Data)
+	}
+	if err != nil {
+		return err
+	}
+	if opts.Version == "legacy" {
+		fmt.Fprintln(os.Stderr, "warning: legacy mode exposes the type hint to the server. Older clients can lose file data. Use an updated reader")
+	}
+	var dst *localfile.Destination
+	if receiptPath != "" {
+		dst, err = localfile.Reserve(receiptPath)
 		if err != nil {
-			return fmt.Errorf("checking stdin: %w", err)
+			return fmt.Errorf("cannot reserve receipt file (choose a new, writable path)")
 		}
-		if (stat.Mode() & os.ModeCharDevice) == 0 {
-			data, err := io.ReadAll(os.Stdin)
-			if err != nil {
-				return fmt.Errorf("reading stdin: %w", err)
-			}
-			secret = string(data)
-		} else {
-			return fmt.Errorf("no secret provided — pass it as an argument, use --file <path>, or pipe to stdin (run \"passwd create --help\")")
+		defer dst.Cleanup()
+	}
+	result, err := sharing.Create(context.Background(), p, opts)
+	if err != nil {
+		return err
+	}
+	if dst != nil {
+		if err := result.SaveReceipt(dst); err != nil {
+			fmt.Fprintln(os.Stderr, "warning:", err)
 		}
 	}
+	_, err = fmt.Println(result.URL)
+	return err
+}
 
-	if secret == "" {
-		return fmt.Errorf("secret is empty")
-	}
+func terminal(file *os.File) bool {
+	info, err := file.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
 
-	// Encrypt
-	key, err := crypto.GenerateKey()
-	if err != nil {
-		return err
-	}
-
-	ciphertext, err := crypto.Encrypt([]byte(secret), key)
-	if err != nil {
-		return err
-	}
-
-	// Upload
-	ctx := context.Background()
-	c := client.NewClient(serverURL)
-	id, _, err := c.CreateSecretWithType(ctx, ciphertext, ttl, burn, secretType)
-	if err != nil {
-		return err
-	}
-
-	// Build URL
-	base := serverURL
-	if base == "" {
-		base = os.Getenv("PASSWD_SERVER")
-	}
-	if base == "" {
-		base = "https://passwd.page"
-	}
-	keyB64 := crypto.KeyToBase64url(key)
-	fmt.Printf("%s/s/%s#%s\n", strings.TrimRight(base, "/"), id, keyB64)
-	return nil
+// Avoid spending an ambiguous link if stdout cannot be checked or is a terminal.
+func byteSink(file *os.File) bool {
+	info, err := file.Stat()
+	return err == nil && (info.Mode().IsRegular() || info.Mode()&(os.ModeNamedPipe|os.ModeSocket) != 0)
 }
 
 func runGet(args []string) error {
-	var serverOverride string
-
-	positional := []string{}
+	var policy sharing.OriginPolicy
+	var raw, output string
+	var original bool
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
+		switch arg := args[i]; arg {
 		case "-h", "--help":
-			fmt.Print(getUsageText)
+			io.WriteString(os.Stdout, getUsageText)
 			return nil
-		case "--server", "-s":
+		case "--raw":
+			original = true
+		case "--server", "-s", "--output", "-o":
 			i++
-			if i >= len(args) {
-				return fmt.Errorf("--server requires a value")
+			if i == len(args) || args[i] == "" {
+				return fmt.Errorf("%s requires a value", arg)
 			}
-			serverOverride = args[i]
+			if arg == "--server" || arg == "-s" {
+				policy.Server = args[i]
+			} else {
+				output = args[i]
+			}
 		default:
-			if strings.HasPrefix(args[i], "-") {
-				return fmt.Errorf("unknown flag: %s (run \"passwd get --help\")", args[i])
+			if raw != "" || arg == "" || (arg != "-" && strings.HasPrefix(arg, "-")) {
+				return fmt.Errorf("usage: passwd get [url|-] [options]")
 			}
-			positional = append(positional, args[i])
+			raw = arg
 		}
 	}
-
-	if len(positional) != 1 {
-		return fmt.Errorf("usage: passwd get <url>  (run \"passwd get --help\")")
+	if raw == "" || raw == "-" {
+		if terminal(os.Stdin) {
+			return fmt.Errorf("provide a share link or pipe it to stdin")
+		}
+		const maxLink = 4096
+		line, err := io.ReadAll(io.LimitReader(os.Stdin, maxLink+1))
+		if err != nil || len(line) > maxLink {
+			return sharing.ErrInvalidLink
+		}
+		raw = strings.TrimSpace(string(line))
 	}
-
-	rawURL := positional[0]
-
-	// Parse URL to extract server base, secret ID, and key fragment
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return fmt.Errorf("invalid URL: %w", err)
-	}
-
-	// Extract key from fragment (after #)
-	keyFragment := parsed.Fragment
-	if keyFragment == "" {
-		return fmt.Errorf("URL missing key fragment (the part after #)")
-	}
-
-	// Extract ID from path: /s/{id}
-	pathParts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
-	if len(pathParts) < 2 || pathParts[0] != "s" {
-		return fmt.Errorf("invalid URL path: expected /s/{id}")
-	}
-	id := pathParts[1]
-
-	// Determine server base
-	serverBase := serverOverride
-	if serverBase == "" {
-		serverBase = fmt.Sprintf("%s://%s", parsed.Scheme, parsed.Host)
-	}
-
-	// Decode key
-	key, err := crypto.Base64urlToKey(keyFragment)
+	desc, err := sharing.Inspect(raw, policy)
 	if err != nil {
 		return err
 	}
+	if !desc.KnownText() && !byteSink(os.Stdout) && (output == "" || output == "-") {
+		return fmt.Errorf("use --output or redirect stdout for files and legacy links")
+	}
 
-	// Fetch
-	ctx := context.Background()
-	c := client.NewClient(serverBase)
-	ciphertext, _, secretType, err := c.GetSecretWithType(ctx, id)
+	// Reserve the destination before consuming a one-time share. Never use
+	// the sender's filename as a local path or overwrite an existing file.
+	var dst *localfile.Destination
+	if output != "" && output != "-" {
+		dst, err = localfile.Reserve(output)
+		if err != nil {
+			return fmt.Errorf("cannot create output file (choose a new, writable path)")
+		}
+		defer dst.Cleanup()
+	}
+	p, err := sharing.Consume(context.Background(), desc)
 	if err != nil {
 		return err
 	}
-
-	// Decrypt
-	plaintext, err := crypto.Decrypt(ciphertext, key)
+	if p.Type != "text" {
+		fmt.Fprintf(os.Stderr, "# type: %s\n", p.Type)
+	}
+	data := p.Data
+	if p.Original != nil && (original || output == "") {
+		// Preserve legacy stdout behavior. Explicit export decodes the file.
+		data = p.Original
+	}
+	if dst != nil {
+		err = dst.Save(data)
+	} else {
+		_, err = os.Stdout.Write(data)
+	}
 	if err != nil {
+		return fmt.Errorf("cannot write output (the share may already be consumed)")
+	}
+	return nil
+}
+
+const revokeUsageText = `passwd revoke --receipt <path> [--server <url>]
+
+Cancel future retrievals. Existing copies cannot be recalled.
+The receipt must match --server or PASSWD_SERVER (default https://passwd.page).
+Keep the receipt private. Anyone with it can cancel the link.
+`
+
+func runRevoke(args []string) error {
+	var path, server string
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; arg {
+		case "-h", "--help":
+			fmt.Print(revokeUsageText)
+			return nil
+		case "--receipt", "-s", "--server":
+			i++
+			if i == len(args) || args[i] == "" || args[i] == "-" {
+				return fmt.Errorf("%s requires a value", arg)
+			}
+			if arg == "--receipt" {
+				if path != "" {
+					return fmt.Errorf("provide one file path for --receipt")
+				}
+				path = args[i]
+			} else {
+				server = args[i]
+			}
+		default:
+			return fmt.Errorf("usage: passwd revoke --receipt <path> [--server <url>]")
+		}
+	}
+	if path == "" {
+		return fmt.Errorf("provide a cancellation receipt with --receipt <path>")
+	}
+	f, err := localfile.OpenRegular(path)
+	if err != nil {
+		return fmt.Errorf("cannot open receipt file")
+	}
+	defer f.Close()
+	if err := sharing.Revoke(context.Background(), f, server); err != nil {
 		return err
 	}
-
-	// Emit an informational comment line prefix so agents/tools know the
-	// stored schema. It's deliberately a `#`-prefixed line on stderr so
-	// plain `passwd get ... > file` piping stays unaffected.
-	if secretType != "" && secretType != "text" {
-		fmt.Fprintf(os.Stderr, "# type: %s\n", secretType)
-	}
-
-	fmt.Print(string(plaintext))
+	fmt.Fprintln(os.Stderr, "Link revoked. Existing copies may still be available.")
 	return nil
 }

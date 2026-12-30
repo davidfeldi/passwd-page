@@ -2,55 +2,20 @@ package server
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"mime"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
+	"github.com/davidfeldi/passwd-page/internal/protocol"
 	"github.com/davidfeldi/passwd-page/internal/storage"
 )
-
-const maxCiphertextDecoded = 1536 * 1024 // 1.5 MiB (accommodates 1 MiB file + envelope overhead)
-
-// allowedTypes is the set of valid secret `type` values. Clients may omit
-// the field (defaults to "text") but may not supply any other value.
-var allowedTypes = map[string]struct{}{
-	"text":         {},
-	"file":         {},
-	"postgres_url": {},
-	"api_key":      {},
-	"ssh_key":      {},
-	"env_file":     {},
-	"jwt":          {},
-	"oauth_token":  {},
-}
-
-func isValidType(t string) bool {
-	_, ok := allowedTypes[t]
-	return ok
-}
-
-// Metrics returns anonymous usage counters.
-// Protected by METRICS_TOKEN env var — if set, requires ?token=<value> to access.
-func Metrics(store storage.Store) http.Handler {
-	token := os.Getenv("METRICS_TOKEN")
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if token != "" && r.URL.Query().Get("token") != token {
-			writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid or missing token")
-			return
-		}
-		stats, err := store.Stats(r.Context())
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal", "Failed to get metrics")
-			return
-		}
-		writeJSON(w, http.StatusOK, stats)
-	})
-}
 
 // errorResponse represents a structured API error.
 type errorResponse struct {
@@ -60,27 +25,6 @@ type errorResponse struct {
 type errorDetail struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
-}
-
-// createRequest is the JSON body for POST /api/secrets.
-type createRequest struct {
-	Ciphertext    string `json:"ciphertext"`
-	ExpiresIn     string `json:"expiresIn"`
-	BurnAfterRead *bool  `json:"burnAfterRead"`
-	Type          string `json:"type,omitempty"`
-}
-
-// createResponse is the JSON response for a successful secret creation.
-type createResponse struct {
-	ID        string `json:"id"`
-	ExpiresAt string `json:"expiresAt"`
-}
-
-// getResponse is the JSON response for a successful secret retrieval.
-type getResponse struct {
-	Ciphertext    string `json:"ciphertext"`
-	BurnAfterRead bool   `json:"burnAfterRead"`
-	Type          string `json:"type"`
 }
 
 // healthResponse is the JSON response for the health check endpoint.
@@ -102,30 +46,34 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 	})
 }
 
-// allowedExpiresIn is the ordered enum of accepted TTL values for the
-// `expiresIn` field. Arbitrary durations are rejected.
-var allowedExpiresIn = []string{"5m", "15m", "1h", "24h", "7d", "30d"}
-
-// parseExpiresIn converts an expiresIn string to a duration.
-// Only values in allowedExpiresIn are accepted; everything else is rejected.
-func parseExpiresIn(s string) (time.Duration, bool) {
-	for _, v := range allowedExpiresIn {
-		if v == s {
-			// "30d" isn't understood by time.ParseDuration; handle it explicitly.
-			if s == "30d" {
-				return 30 * 24 * time.Hour, true
-			}
-			if s == "7d" {
-				return 7 * 24 * time.Hour, true
-			}
-			d, err := time.ParseDuration(s)
-			if err != nil {
-				return 0, false
-			}
-			return d, true
+// decodeJSON requires one complete document. A second read checks trailing
+// bytes and ensures the size limit also applies to chunked requests.
+func decodeJSON(w http.ResponseWriter, r *http.Request, dest any, strict bool) bool {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Expected application/json")
+		return false
+	}
+	decoder := json.NewDecoder(r.Body)
+	if strict {
+		decoder.DisallowUnknownFields()
+	}
+	err = decoder.Decode(dest)
+	if err == nil {
+		err = decoder.Decode(new(json.RawMessage))
+		if err == io.EOF {
+			return true
 		}
 	}
-	return 0, false
+	var tooLarge *http.MaxBytesError
+	if errors.Is(err, errUploadLimit) {
+		uploadThrottled(w)
+	} else if errors.As(err, &tooLarge) {
+		writeError(w, http.StatusRequestEntityTooLarge, "body_too_large", "Request body too large")
+	} else {
+		writeError(w, http.StatusBadRequest, "invalid_request", "Expected a single JSON document")
+	}
+	return false
 }
 
 // CreateSecret returns an http.HandlerFunc for POST /api/secrets.
@@ -136,84 +84,102 @@ func CreateSecret(store storage.Store) http.HandlerFunc {
 			return
 		}
 
-		var req createRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_request", "Invalid JSON body")
+		var req protocol.CreateRequest
+		if !decodeJSON(w, r, &req, false) {
 			return
 		}
 
-		// Validate ciphertext is present.
-		if req.Ciphertext == "" {
-			writeError(w, http.StatusBadRequest, "invalid_request", "Field 'ciphertext' is required")
-			return
-		}
+		saveShare(w, r, store, req, storage.Legacy)
+	}
+}
 
-		// Decode base64 to check size. Try raw URL encoding (no padding) first,
-		// then padded URL encoding, then standard base64 as fallback.
-		decoded, err := base64.RawURLEncoding.DecodeString(req.Ciphertext)
-		if err != nil {
-			decoded, err = base64.URLEncoding.DecodeString(req.Ciphertext)
-			if err != nil {
-				decoded, err = base64.StdEncoding.DecodeString(req.Ciphertext)
-				if err != nil {
-					writeError(w, http.StatusBadRequest, "invalid_request", "Field 'ciphertext' must be valid base64")
-					return
-				}
+func saveShare(w http.ResponseWriter, r *http.Request, store storage.Store, req protocol.CreateRequest, format storage.ShareFormat) {
+	// Validate ciphertext is present.
+	if req.Ciphertext == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "Field 'ciphertext' is required")
+		return
+	}
+
+	// Only original senders may use padded or standard base64.
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(req.Ciphertext)
+	if format == storage.Legacy && err != nil {
+		for _, encoding := range []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding, base64.StdEncoding} {
+			decoded, err = encoding.DecodeString(req.Ciphertext)
+			if err == nil {
+				break
 			}
 		}
+	}
+	if err != nil || len(decoded) == 0 || strings.ContainsAny(req.Ciphertext, "\r\n") {
+		writeError(w, http.StatusBadRequest, "invalid_request", "Invalid ciphertext encoding")
+		return
+	}
 
-		if len(decoded) > maxCiphertextDecoded {
-			writeError(w, http.StatusBadRequest, "ciphertext_too_large",
-				fmt.Sprintf("Ciphertext exceeds maximum size of %d bytes", maxCiphertextDecoded))
-			return
-		}
+	if len(decoded) > protocol.MaxCiphertextBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "ciphertext_too_large",
+			fmt.Sprintf("Ciphertext exceeds maximum size of %d bytes", protocol.MaxCiphertextBytes))
+		return
+	}
 
-		// Validate expiresIn.
-		if req.ExpiresIn == "" {
-			writeError(w, http.StatusBadRequest, "invalid_request", "Field 'expiresIn' is required")
-			return
-		}
-		duration, ok := parseExpiresIn(req.ExpiresIn)
-		if !ok {
-			writeError(w, http.StatusBadRequest, "invalid_expiry", "expiresIn must be one of: 5m, 15m, 1h, 24h, 7d, 30d")
-			return
-		}
+	// Validate expiresIn.
+	if req.ExpiresIn == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "Field 'expiresIn' is required")
+		return
+	}
+	duration, ok := protocol.ParseTTL(req.ExpiresIn)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid_expiry", "expiresIn must be one of: "+strings.Join(protocol.TTLs, ", "))
+		return
+	}
 
-		// Validate burnAfterRead is present.
-		if req.BurnAfterRead == nil {
-			writeError(w, http.StatusBadRequest, "invalid_request", "Field 'burnAfterRead' is required")
-			return
-		}
+	// Validate burnAfterRead is present.
+	if req.BurnAfterRead == nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "Field 'burnAfterRead' is required")
+		return
+	}
 
-		// Validate optional type. Default to "text" when omitted.
-		secretType := req.Type
-		if secretType == "" {
-			secretType = "text"
-		}
-		if !isValidType(secretType) {
-			writeError(w, http.StatusBadRequest, "invalid_type",
-				"Field 'type' must be one of: text, file, postgres_url, api_key, ssh_key, env_file, jwt, oauth_token")
-			return
-		}
+	// Validate optional type. Default to "text" when omitted.
+	secretType := req.Type
+	if secretType == "" {
+		secretType = "text"
+	}
+	if !protocol.ValidType(secretType) {
+		writeError(w, http.StatusBadRequest, "invalid_type",
+			"Field 'type' must be one of: "+strings.Join(protocol.Types, ", "))
+		return
+	}
 
-		expiresAt := time.Now().Add(duration)
+	expiresAt := time.Now().Add(duration)
 
-		id, err := store.Create(r.Context(), storage.CreateParams{
-			Ciphertext:    decoded,
-			BurnAfterRead: *req.BurnAfterRead,
-			ExpiresAt:     expiresAt,
-			Type:          secretType,
-		})
-		if err != nil {
+	params := storage.CreateParams{
+		Format:        format,
+		Ciphertext:    decoded,
+		BurnAfterRead: *req.BurnAfterRead,
+		ExpiresAt:     expiresAt,
+		Type:          secretType,
+	}
+	var token string
+	if format != storage.Legacy {
+		var raw [protocol.RevokeTokenBytes]byte
+		if _, err := rand.Read(raw[:]); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to create secret")
 			return
 		}
-
-		writeJSON(w, http.StatusCreated, createResponse{
-			ID:        id,
-			ExpiresAt: expiresAt.UTC().Format(time.RFC3339),
-		})
+		token = base64.RawURLEncoding.EncodeToString(raw[:])
+		digest := sha256.Sum256([]byte(token))
+		params.RevokeDigest = &digest
 	}
+	id, err := store.Create(r.Context(), params)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to create secret")
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, protocol.CreateResponse{
+		ID:          id,
+		RevokeToken: token,
+		ExpiresAt:   expiresAt.UTC().Format(time.RFC3339),
+	})
 }
 
 // GetSecret returns an http.HandlerFunc for GET /api/secrets/{id}.
@@ -231,43 +197,40 @@ func GetSecret(store storage.Store) http.HandlerFunc {
 			return
 		}
 
-		// Validate ID format: 32 hex characters.
-		if len(id) != 32 {
-			writeError(w, http.StatusNotFound, "not_found", "Secret not found")
-			return
-		}
-		if _, err := hex.DecodeString(id); err != nil {
+		if !protocol.ValidID(id, protocol.Legacy) {
 			writeError(w, http.StatusNotFound, "not_found", "Secret not found")
 			return
 		}
 
-		// Note: We use a direct database lookup rather than constant-time comparison
-		// because secret IDs are 128-bit cryptographically random values (2^128 space).
-		// Timing side-channels are not exploitable here — an attacker cannot
-		// meaningfully narrow the search space via response-time observations.
+		retrieveShare(w, r, store, strings.ToLower(id), storage.Legacy)
+	}
+}
 
-		secret, err := store.Get(r.Context(), id)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve secret")
-			return
-		}
-		if secret == nil {
-			writeError(w, http.StatusNotFound, "not_found", "Secret not found")
-			return
-		}
+func retrieveShare(w http.ResponseWriter, r *http.Request, store storage.Store, id string, format storage.ShareFormat) {
+	secret, err := store.Get(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve secret")
+		return
+	}
+	if secret == nil {
+		writeError(w, http.StatusNotFound, "not_found", "Secret not found")
+		return
+	}
 
-		// Backwards compat: legacy secrets stored without a type default to "text".
-		secretType := secret.Type
+	// Backwards compat: legacy secrets stored without a type default to "text".
+	var secretType string
+	if format == storage.Legacy {
+		secretType = secret.Type
 		if secretType == "" {
 			secretType = "text"
 		}
-
-		writeJSON(w, http.StatusOK, getResponse{
-			Ciphertext:    base64.RawURLEncoding.EncodeToString(secret.Ciphertext),
-			BurnAfterRead: secret.BurnAfterRead,
-			Type:          secretType,
-		})
 	}
+
+	writeJSON(w, http.StatusOK, protocol.GetResponse{
+		Ciphertext:    base64.RawURLEncoding.EncodeToString(secret.Ciphertext),
+		BurnAfterRead: secret.BurnAfterRead,
+		Type:          secretType,
+	})
 }
 
 // HealthCheck returns an http.HandlerFunc for GET /health.
@@ -275,13 +238,4 @@ func HealthCheck() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, healthResponse{OK: true})
 	}
-}
-
-// generateID creates a 16-byte cryptographically random hex-encoded ID.
-func generateID() (string, error) {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b), nil
 }

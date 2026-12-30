@@ -2,198 +2,96 @@
 package server
 
 import (
-	"encoding/json"
-	"fmt"
+	"crypto/rand"
+	"encoding/hex"
 	"log/slog"
-	"net"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// SecurityHeaders sets all security-related HTTP headers on every response.
-func SecurityHeaders(next http.Handler) http.Handler {
+// Protect the full router, including errors returned before a handler runs.
+func securityHeaders(next http.Handler, policy func(*http.Request) string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-
-		h.Set("Content-Security-Policy",
-			"default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "+
-				"img-src 'self' data:; connect-src 'self'; font-src 'self'; "+
-				"base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
-
-		h.Set("Strict-Transport-Security",
-			"max-age=31536000; includeSubDomains; preload")
-
+		h.Set("Content-Security-Policy", policy(r))
+		h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 		h.Set("X-DNS-Prefetch-Control", "off")
-
-		// CORS is intentionally not enabled. The browser's same-origin policy
-		// blocks cross-origin requests by default, which is the desired behavior
-		// for this application. No Access-Control-Allow-Origin header is set.
-
+		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") ||
+			strings.HasPrefix(r.URL.Path, "/s/") || r.URL.Path == "/metrics" {
+			h.Set("Cache-Control", "no-store")
+		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-// rateLimiter tracks request counts per IP using a sliding window.
+// Each operation has its own sliding window, shared across API versions.
 type rateLimiter struct {
-	mu             sync.Mutex
-	createWindows  map[string][]time.Time
-	readWindows    map[string][]time.Time
-	createLimit    int
-	readLimit      int
-	windowDuration time.Duration
-	stopCleanup    chan struct{}
+	mu        sync.Mutex
+	windows   map[string][]time.Time
+	limit     int
+	window    time.Duration
+	nextSweep time.Time
+	proxies   trustedProxies
 }
 
-// newRateLimiter creates a rate limiter and starts its background cleanup goroutine.
-func newRateLimiter(createLimit, readLimit int, windowDuration time.Duration) *rateLimiter {
-	rl := &rateLimiter{
-		createWindows:  make(map[string][]time.Time),
-		readWindows:    make(map[string][]time.Time),
-		createLimit:    createLimit,
-		readLimit:      readLimit,
-		windowDuration: windowDuration,
-		stopCleanup:    make(chan struct{}),
+func newRateLimiter(limit int, window time.Duration, proxies trustedProxies) *rateLimiter {
+	return &rateLimiter{
+		windows: make(map[string][]time.Time), limit: limit, window: window,
+		nextSweep: time.Now().Add(window), proxies: proxies,
 	}
-	go rl.cleanup()
-	return rl
 }
 
-// cleanup periodically removes stale entries from the rate limiter maps.
-func (rl *rateLimiter) cleanup() {
-	ticker := time.NewTicker(5 * time.Minute)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ticker.C:
-			rl.evict()
-		case <-rl.stopCleanup:
+func (rl *rateLimiter) allow(ip string) (allowed bool, remaining int, resetAt time.Time) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	now := time.Now()
+	cutoff := now.Add(-rl.window)
+	// Sweep on demand to avoid a background worker outliving its server.
+	if !now.Before(rl.nextSweep) {
+		for key, times := range rl.windows {
+			if !times[len(times)-1].After(cutoff) {
+				delete(rl.windows, key)
+			}
+		}
+		rl.nextSweep = now.Add(rl.window)
+	}
+	times := rl.windows[ip]
+	for len(times) > 0 && !times[0].After(cutoff) {
+		times = times[1:]
+	}
+	if len(times) >= rl.limit {
+		return false, 0, times[0].Add(rl.window)
+	}
+	times = append(times, now)
+	rl.windows[ip] = times
+	return true, rl.limit - len(times), times[0].Add(rl.window)
+}
+
+func (rl *rateLimiter) wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		allowed, remaining, resetAt := rl.allow(rl.proxies.clientIP(r))
+		w.Header().Set("X-RateLimit-Limit", strconv.Itoa(rl.limit))
+		w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetAt.Unix(), 10))
+		if !allowed {
+			retryAfter := max(1, int(math.Ceil(time.Until(resetAt).Seconds())))
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			writeError(w, http.StatusTooManyRequests, "rate_limited", "rate limit exceeded")
 			return
 		}
-	}
+		next.ServeHTTP(w, r)
+	})
 }
 
-// evict removes entries older than 2 minutes.
-func (rl *rateLimiter) evict() {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	cutoff := time.Now().Add(-2 * time.Minute)
-	evictMap(rl.createWindows, cutoff)
-	evictMap(rl.readWindows, cutoff)
-}
-
-func evictMap(m map[string][]time.Time, cutoff time.Time) {
-	for ip, times := range m {
-		valid := times[:0]
-		for _, t := range times {
-			if t.After(cutoff) {
-				valid = append(valid, t)
-			}
-		}
-		if len(valid) == 0 {
-			delete(m, ip)
-		} else {
-			m[ip] = valid
-		}
-	}
-}
-
-// allow checks whether the given IP is within its rate limit for the specified
-// window map and limit. It prunes expired entries and records the new request
-// if allowed. Returns (allowed, remaining, resetTime).
-func (rl *rateLimiter) allow(ip string, windows map[string][]time.Time, limit int) (bool, int, time.Time) {
-	now := time.Now()
-	windowStart := now.Add(-rl.windowDuration)
-
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-
-	// Prune expired entries for this IP.
-	times := windows[ip]
-	valid := times[:0]
-	for _, t := range times {
-		if t.After(windowStart) {
-			valid = append(valid, t)
-		}
-	}
-	windows[ip] = valid
-
-	if len(valid) >= limit {
-		// Calculate when the oldest request in the window expires.
-		resetAt := valid[0].Add(rl.windowDuration)
-		return false, 0, resetAt
-	}
-
-	windows[ip] = append(valid, now)
-	remaining := limit - len(valid) - 1
-	resetAt := now.Add(rl.windowDuration)
-	return true, remaining, resetAt
-}
-
-// clientIP extracts the client IP from the request, checking X-Forwarded-For first.
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		// Take the first (leftmost) IP — closest to client.
-		return strings.TrimSpace(strings.Split(xff, ",")[0])
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
-
-// RateLimit returns middleware that enforces per-IP rate limits using a sliding
-// window. createLimit applies to POST requests, readLimit to GET requests.
-func RateLimit(createLimit, readLimit int, windowDuration time.Duration) func(http.Handler) http.Handler {
-	rl := newRateLimiter(createLimit, readLimit, windowDuration)
-
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ip := clientIP(r)
-
-			var allowed bool
-			var remaining int
-			var resetAt time.Time
-			var limit int
-
-			switch r.Method {
-			case http.MethodPost:
-				limit = rl.createLimit
-				allowed, remaining, resetAt = rl.allow(ip, rl.createWindows, limit)
-			default:
-				limit = rl.readLimit
-				allowed, remaining, resetAt = rl.allow(ip, rl.readWindows, limit)
-			}
-
-			w.Header().Set("X-RateLimit-Limit", fmt.Sprintf("%d", limit))
-			w.Header().Set("X-RateLimit-Remaining", fmt.Sprintf("%d", remaining))
-			w.Header().Set("X-RateLimit-Reset", fmt.Sprintf("%d", resetAt.Unix()))
-
-			if !allowed {
-				retryAfter := time.Until(resetAt).Seconds()
-				if retryAfter < 1 {
-					retryAfter = 1
-				}
-				w.Header().Set("Retry-After", fmt.Sprintf("%d", int(retryAfter)))
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusTooManyRequests)
-				json.NewEncoder(w).Encode(map[string]string{"error": "rate limit exceeded"})
-				return
-			}
-
-			next.ServeHTTP(w, r)
-		})
-	}
-}
-
-// MaxBodySize returns middleware that limits the request body to maxBytes.
-// Returns 413 Request Entity Too Large if exceeded.
+// MaxBodySize bounds even chunked bodies. decodeJSON handles MaxBytesError.
 func MaxBodySize(maxBytes int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -203,7 +101,6 @@ func MaxBodySize(maxBytes int64) func(http.Handler) http.Handler {
 	}
 }
 
-// responseRecorder wraps http.ResponseWriter to capture the status code.
 type responseRecorder struct {
 	http.ResponseWriter
 	statusCode int
@@ -214,25 +111,20 @@ func (rr *responseRecorder) WriteHeader(code int) {
 	rr.ResponseWriter.WriteHeader(code)
 }
 
-// RequestLogger logs method, path, status code, and duration for every request.
-// It NEVER logs request or response bodies.
-func RequestLogger(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// Only log the registered template, never a user-supplied path, IP, or header.
+func handle(mux *http.ServeMux, pattern string, next http.Handler) {
+	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-
-		rec := &responseRecorder{
-			ResponseWriter: w,
-			statusCode:     http.StatusOK,
+		var id [16]byte
+		if _, err := rand.Read(id[:]); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "Request unavailable")
+			return
 		}
-
+		requestID := hex.EncodeToString(id[:])
+		w.Header().Set("X-Request-ID", requestID)
+		rec := &responseRecorder{ResponseWriter: w, statusCode: http.StatusOK}
 		next.ServeHTTP(rec, r)
-
-		slog.Info("request",
-			"method", r.Method,
-			"path", r.URL.Path,
-			"status", rec.statusCode,
-			"duration", time.Since(start).String(),
-			"ip", clientIP(r),
-		)
+		slog.Info("request", "route", pattern, "request_id", requestID,
+			"status", rec.statusCode, "duration", time.Since(start).String())
 	})
 }

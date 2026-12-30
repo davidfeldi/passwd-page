@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_call:
   pull_request:
     branches: [main]
   push:
@@ -8,34 +9,58 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # Playwright 1.59.1 has no Chromium dependency list for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
         with:
-          go-version: '1.22'
+          fetch-depth: 0
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-go@v7
         with:
-          node-version: '20'
+          go-version: '1.26.x'
+          check-latest: true
 
-      # Frontend first (Go embed needs frontend/build/)
-      - name: Frontend install
-        run: cd frontend && npm ci
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
 
-      - name: Frontend crypto tests
-        run: cd frontend && npx vitest run
-
-      - name: Frontend build
-        run: cd frontend && npm run build
-
-      # Go (needs frontend/build/ to exist)
-      - name: Go tests
-        run: go test ./...
-
-      - name: Go build
+      - name: Install locked dependencies
+        run: make install-deps
+      - name: Install Chromium
+        run: cd e2e && npx playwright install --with-deps chromium
+      - name: Build the v3.0.3 client and isolated server
         run: |
-          go build ./cmd/passwd-server
-          go build ./cmd/passwd
-          go build ./cmd/passwd-mcp
+          previous=$(./e2e/build-previous.sh)
+          echo "PASSWD_PREVIOUS_CLI=$previous/passwd" >> "$GITHUB_ENV"
+          echo "PASSWD_PREVIOUS_SERVER=$previous/passwd-server" >> "$GITHUB_ENV"
+      - name: Build and run the local release checks
+        run: |
+          make VERSION="$GITHUB_SHA" test e2e
+          test "$(./passwd-server --version)" = "$GITHUB_SHA"
+          test "$(./passwd version)" = "$GITHUB_SHA"
+          test "$(./passwd-mcp --version)" = "$GITHUB_SHA"
+          go vet ./...
+          python3 -B -m unittest discover -s deploy
+      - name: Check concurrency
+        run: go test -race ./...
+      - name: Verify persistent storage across container replacement
+        run: |
+          docker build -t passwd-page:check .
+          ./deploy/check-restart.sh passwd-page:check
+
+      - name: Rehearse packaging on Linux without publishing
+        if: github.ref_type != 'tag'
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: 'v2.15.4'
+          args: release --snapshot --skip=publish
+      - name: Test packaged programs before tagging
+        if: github.ref_type != 'tag'
+        timeout-minutes: 3
+        run: |
+          python3 deploy/check-archives.py "$(jq -er .version dist/metadata.json)"
+          test -s dist/homebrew/Formula/passwd-page.rb

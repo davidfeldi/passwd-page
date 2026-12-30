@@ -2,12 +2,13 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"path"
+	"strconv"
 	"time"
 
 	"github.com/davidfeldi/passwd-page/internal/storage"
@@ -24,6 +25,7 @@ type Server struct {
 type Option func(*serverConfig)
 
 type serverConfig struct {
+	bind         string
 	port         int
 	readTimeout  time.Duration
 	writeTimeout time.Duration
@@ -36,6 +38,11 @@ func defaultConfig() serverConfig {
 		readTimeout:  5 * time.Second,
 		writeTimeout: 10 * time.Second,
 	}
+}
+
+// WithBind sets the listening host. The default is all interfaces.
+func WithBind(host string) Option {
+	return func(c *serverConfig) { c.bind = host }
 }
 
 // WithPort sets the listening port.
@@ -79,40 +86,20 @@ func NewServer(store storage.Store, opts ...Option) *Server {
 		mux:   mux,
 	}
 
-	// Middleware chains: rate limiting only on API routes, not static assets.
-	rateLimit := RateLimit(10, 60, 1*time.Minute)
-	maxBody := MaxBodySize(2 * 1024 * 1024) // 2 MiB
-
-	apiChain := func(h http.Handler) http.Handler {
-		return RequestLogger(SecurityHeaders(rateLimit(maxBody(h))))
-	}
-	staticChain := func(h http.Handler) http.Handler {
-		return RequestLogger(SecurityHeaders(h))
-	}
-
-	// API routes (rate-limited).
-	mux.Handle("POST /api/secrets", apiChain(CreateSecret(store)))
-	mux.Handle("GET /api/secrets/", apiChain(GetSecret(store)))
-	mux.Handle("GET /health", staticChain(HealthCheck()))
-	mux.Handle("GET /metrics", staticChain(Metrics(store)))
-
-	// Friendly alias: `curl -fsSL https://passwd.page/install | sh` redirects to install.sh.
-	mux.Handle("GET /install", staticChain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	registerShares(mux, store)
+	registerOperations(mux, store)
+	handle(mux, "GET /install", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/install.sh", http.StatusFound)
-	})))
-
-	// Static frontend files with SPA fallback (no rate limit).
+	}))
 	if cfg.frontend != nil {
-		mux.Handle("/", staticChain(spaHandler(cfg.frontend)))
+		handle(mux, "/", spaHandler(cfg.frontend))
 	} else {
-		mux.Handle("/", staticChain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, "frontend not configured", http.StatusNotFound)
-		})))
+		handle(mux, "/", http.NotFoundHandler())
 	}
 
 	s.httpServer = &http.Server{
-		Addr:         fmt.Sprintf(":%d", cfg.port),
-		Handler:      mux,
+		Addr:         net.JoinHostPort(cfg.bind, strconv.Itoa(cfg.port)),
+		Handler:      securityHeaders(mux, contentSecurityPolicy(cfg.frontend)),
 		ReadTimeout:  cfg.readTimeout,
 		WriteTimeout: cfg.writeTimeout,
 	}
@@ -123,8 +110,12 @@ func NewServer(store storage.Store, opts ...Option) *Server {
 // Start begins listening. It blocks until the server stops.
 // Returns http.ErrServerClosed on graceful shutdown.
 func (s *Server) Start() error {
-	slog.Info("server starting", "addr", s.httpServer.Addr)
-	return s.httpServer.ListenAndServe()
+	ln, err := net.Listen("tcp", s.httpServer.Addr)
+	if err != nil {
+		return err
+	}
+	slog.Info("server listening", "addr", ln.Addr().String())
+	return s.httpServer.Serve(ln)
 }
 
 // Shutdown gracefully shuts down the server.

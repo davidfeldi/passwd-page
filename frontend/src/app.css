@@ -1,9 +1,21 @@
 /* ============================================================
    passwd.page — "Obsidian Vault" glass theme
    Deep green-black atmosphere, frosted glass panels,
-   one luminous mint accent. Display: Bricolage Grotesque.
-   Body: Instrument Sans. Mono: Geist Mono.
+   one luminous mint accent. System fonts and bundled JetBrains Mono.
    ============================================================ */
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('/fonts/JetBrainsMono-Regular.woff2') format('woff2');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('/fonts/JetBrainsMono-Bold.woff2') format('woff2');
+  font-weight: 700;
+  font-display: swap;
+}
 
 /* --- Design tokens --- */
 :root {
@@ -38,9 +50,9 @@
     0 24px 48px -24px rgba(0, 0, 0, 0.65);
 
   /* type */
-  --font-display: 'Bricolage Grotesque', 'Avenir Next', sans-serif;
-  --font-body: 'Instrument Sans', 'Helvetica Neue', sans-serif;
-  --font-mono: 'Geist Mono', 'JetBrains Mono', ui-monospace, monospace;
+  --font-display: 'Avenir Next', system-ui, sans-serif;
+  --font-body: 'Helvetica Neue', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
 
   /* radii */
   --r-card: 20px;

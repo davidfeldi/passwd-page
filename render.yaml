@@ -1,3 +1,4 @@
+# Demo only. Free storage does not survive a restart. See SELF_HOSTING.md.
 services:
   - type: web
     name: passwd-page

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -17,10 +18,18 @@ import (
 	"github.com/davidfeldi/passwd-page/internal/storage"
 )
 
+var version = "dev"
+
 func main() {
+	showVersion := flag.Bool("version", false, "Print the server version")
+	bind := flag.String("bind", "", "Listen address (default all interfaces)")
 	port := flag.Int("port", 8080, "HTTP listen port")
 	dbPath := flag.String("db", "passwd.db", "SQLite database path")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
 
 	// Respect PORT env var (set by Render.com) if -port flag wasn't explicitly provided.
 	if envPort := os.Getenv("PORT"); envPort != "" {
@@ -47,24 +56,12 @@ func main() {
 
 	// Start background cleanup goroutine.
 	cleanupCtx, cleanupCancel := context.WithCancel(context.Background())
-	defer cleanupCancel()
+	done := make(chan struct{})
 	go func() {
-		ticker := time.NewTicker(1 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				removed, err := store.Cleanup(context.Background())
-				if err != nil {
-					slog.Error("cleanup failed", "error", err)
-				} else if removed > 0 {
-					slog.Info("cleanup completed", "removed", removed)
-				}
-			case <-cleanupCtx.Done():
-				return
-			}
-		}
+		defer close(done)
+		storage.StartCleanup(cleanupCtx, store, time.Minute, slog.Default())
 	}()
+	defer func() { cleanupCancel(); <-done }()
 
 	// Prepare embedded frontend filesystem (strip the "frontend/build" prefix).
 	frontendFS, err := fs.Sub(passwdpage.FrontendFiles, "frontend/build")
@@ -76,6 +73,7 @@ func main() {
 	// Create and start server.
 	srv := server.NewServer(store,
 		server.WithPort(*port),
+		server.WithBind(*bind),
 		server.WithFrontend(frontendFS),
 	)
 

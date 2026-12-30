@@ -1,29 +1,41 @@
 <script lang="ts">
-	import {
-		generateKey,
-		encrypt,
-		keyToBase64url,
-		deriveKeyFromPassphrase,
-		wrapInnerKey,
-		buildEnvelopeV2,
-		SALT_LENGTH
-	} from '$lib/crypto';
-	import { createSecret, SECRET_TYPES, type SecretType } from '$lib/api';
+	import { onMount } from 'svelte';
+	import PassphraseField from '$lib/sharing/PassphraseField.svelte';
+	import { validPassphrase } from '$lib/sharing/protected';
+	import ReceiptControls from '$lib/sharing/ReceiptControls.svelte';
+	import { canCreateProtected, EXPIRIES, TYPES, type Receipt, type SecretType } from '$lib/api';
+	import { createShare, createErrorMessage } from '$lib/sharing';
+	import { formatBytes, MAX_FILE_BYTES } from '$lib/sharing/files';
 	import QRCode from 'qrcode';
-
-	const MAX_FILE_BYTES = 1_048_576; // 1 MiB
 
 	type Mode = 'text' | 'file';
 
 	// Types the user can pick when sending text. The `file` value is
 	// auto-applied whenever the File tab is active, so it's excluded here.
-	const TEXT_TYPES: SecretType[] = SECRET_TYPES.filter((t) => t !== 'file') as SecretType[];
+	const TEXT_TYPES: SecretType[] = Object.keys(TYPES).filter((t) => t !== 'file') as SecretType[];
 
 	let mode: Mode = $state('text');
 	let secret = $state('');
 	let selectedFile: File | null = $state(null);
 	let dragActive = $state(false);
-	let expiresIn = $state('24h');
+	let expiresIn = $state<keyof typeof EXPIRIES>('24h');
+	let legacy = $state(false);
+	let protectionAvailable = $state(false);
+	let protectedLink = $state(false);
+	let passphrase = $state('');
+	let confirmation = $state('');
+
+	let upload: AbortController | undefined;
+	let fileInput: HTMLInputElement | undefined = $state();
+	onMount(() => {
+		canCreateProtected().then(enabled => protectionAvailable = enabled);
+		return clearSender;
+	});
+
+	function clearPassphrase() {
+		passphrase = '';
+		confirmation = '';
+	}
 	let burnAfterRead = $state(true);
 	let secretType: SecretType = $state('text');
 	let loading = $state(false);
@@ -32,73 +44,25 @@
 	let resultExpiresAt = $state('');
 	let copied = $state(false);
 	let qrSvg = $state('');
+	let receipt = $state<Receipt>();
+	let revoked = $state(false);
+	let unconfirmed = $state(false);
 
-	// When File tab is active the type must be "file"; revert to "text"
-	// whenever the user switches back (unless they picked something else).
-	const effectiveType: SecretType = $derived(mode === 'file' ? 'file' : secretType);
-
-	// --- Passphrase (optional, client-side only) ---
-	let passphraseOpen = $state(false);
-	let passphrase = $state('');
-	let passphraseConfirm = $state('');
-
-	const passphraseMismatch = $derived(
-		passphraseOpen &&
-			passphrase.length > 0 &&
-			passphraseConfirm.length > 0 &&
-			passphrase !== passphraseConfirm
-	);
-
-	const passphraseEnabled = $derived(
-		passphraseOpen &&
-			passphrase.length > 0 &&
-			passphraseConfirm.length > 0 &&
-			passphrase === passphraseConfirm
-	);
-
-	const EXPIRY_LABELS: Record<string, string> = {
-		'5m': '5 minutes',
-		'15m': '15 minutes',
-		'1h': '1 hour',
-		'24h': '24 hours',
-		'7d': '7 days',
-		'30d': '30 days'
-	};
-
-	const expiryLabel = $derived(EXPIRY_LABELS[expiresIn] ?? '24 hours');
-
+	const heading = $derived.by(() => {
+		if (revoked) return 'Link revoked';
+		if (unconfirmed) return 'Revocation unconfirmed';
+		return resultUrl ? 'Link ready' : 'Share a secret';
+	});
 	const burnLabel = $derived(burnAfterRead ? 'once' : 'until expiry');
 
 	const canSubmit = $derived(
-		(mode === 'text' ? secret.trim().length > 0 : selectedFile !== null) &&
-			!passphraseMismatch &&
-			!(passphraseOpen && (passphrase.length === 0 || passphraseConfirm.length === 0))
+		!loading && (mode === 'text' ? secret.trim().length > 0 : selectedFile !== null) &&
+		(!protectedLink || (protectionAvailable && !legacy && validPassphrase(passphrase) && passphrase === confirmation))
 	);
-
-	function formatBytes(n: number): string {
-		if (n < 1024) return `${n} B`;
-		if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
-		return `${(n / 1024 / 1024).toFixed(2)} MiB`;
-	}
-
-	// ArrayBuffer -> base64 (standard, for JSON transport). btoa is fine for
-	// small-ish payloads; we chunk to avoid call-stack limits on 1 MiB inputs.
-	function bytesToBase64(buf: ArrayBuffer): string {
-		const bytes = new Uint8Array(buf);
-		const CHUNK = 0x8000;
-		let binary = '';
-		for (let i = 0; i < bytes.length; i += CHUNK) {
-			binary += String.fromCharCode.apply(
-				null,
-				bytes.subarray(i, i + CHUNK) as unknown as number[]
-			);
-		}
-		return btoa(binary);
-	}
 
 	function pickFile(files: FileList | null | undefined) {
 		errorMsg = '';
-		if (!files || files.length === 0) return;
+		if (loading || !files || files.length === 0) return;
 		const f = files[0];
 		if (f.size > MAX_FILE_BYTES) {
 			selectedFile = null;
@@ -136,81 +100,75 @@
 
 	async function handleCreate() {
 		if (!canSubmit) return;
+		const controller = new AbortController();
+		upload = controller;
 		loading = true;
 		errorMsg = '';
 		try {
-			let plaintext: string;
-
-			if (mode === 'file') {
-				if (!selectedFile) throw new Error('No file selected');
-				// Defense-in-depth: re-check size before reading.
-				if (selectedFile.size > MAX_FILE_BYTES) {
-					throw new Error('File too large (max 1 MiB)');
-				}
-				const buf = await selectedFile.arrayBuffer();
-				const b64 = bytesToBase64(buf);
-				plaintext = JSON.stringify({
-					kind: 'file',
-					name: selectedFile.name,
-					mime: selectedFile.type || 'application/octet-stream',
-					size: selectedFile.size,
-					data: b64
-				});
-			} else {
-				plaintext = secret;
-			}
-
-			const key = await generateKey();
-			const innerCt = await encrypt(plaintext, key);
-
-			let ciphertext: string;
-			if (passphraseEnabled) {
-				// Stacked encryption: wrap the inner key with a passphrase-derived key.
-				const salt = crypto.getRandomValues(new Uint8Array(SALT_LENGTH));
-				const passKey = await deriveKeyFromPassphrase(passphrase, salt);
-				const { iv, wrapped } = await wrapInnerKey(key, passKey);
-				ciphertext = buildEnvelopeV2(innerCt, salt, iv, wrapped);
-			} else {
-				ciphertext = innerCt;
-			}
-
-			const { id, expiresAt } = await createSecret(
-				ciphertext,
-				expiresIn,
-				burnAfterRead,
-				effectiveType
+			const result = await createShare(
+				mode === 'file' && selectedFile
+					? { kind: 'file', file: selectedFile }
+					: { kind: 'text', text: secret, type: secretType },
+				{ version: protectedLink ? 'v3p' : legacy ? 'legacy' : 'v3', expiresIn, burnAfterRead },
+				protectedLink ? passphrase : undefined, controller.signal
 			);
-			const keyB64 = await keyToBase64url(key);
-			resultUrl = `${window.location.origin}/s/${id}#${keyB64}`;
-			resultExpiresAt = expiresAt;
+			if (controller.signal.aborted) return;
+			resultUrl = window.location.origin + result.path;
+			resultExpiresAt = result.expiresAt;
+			receipt = result.receipt;
+			clearPassphrase();
+			secret = '';
+			selectedFile = null;
 			try {
-				qrSvg = await QRCode.toString(resultUrl, {
+				const svg = await QRCode.toString(resultUrl, {
 					type: 'svg',
 					margin: 1,
 					width: 240,
 					errorCorrectionLevel: 'M'
 				});
+				if (!controller.signal.aborted) qrSvg = svg;
 			} catch {
-				qrSvg = '';
+				if (!controller.signal.aborted) qrSvg = '';
 			}
-		} catch (e: any) {
-			errorMsg = e?.message || 'Something went wrong. Please try again.';
+		} catch (error) {
+			if (!controller.signal.aborted) errorMsg = createErrorMessage(error);
 		} finally {
-			loading = false;
+			if (upload === controller) {
+				upload = undefined;
+				loading = false;
+			}
 		}
 	}
 
-	function resetForm() {
+	function clearSender() {
+		upload?.abort();
+		upload = undefined;
+		loading = false;
+		if (fileInput) fileInput.value = '';
 		secret = '';
 		selectedFile = null;
 		resultUrl = '';
+		receipt = undefined;
+		revoked = false;
+		unconfirmed = false;
+		legacy = false;
+		protectedLink = false;
+		clearPassphrase();
 		resultExpiresAt = '';
 		errorMsg = '';
 		copied = false;
 		qrSvg = '';
-		passphrase = '';
-		passphraseConfirm = '';
-		passphraseOpen = false;
+	}
+
+	function onrevoked() {
+		// Importing a receipt should leave an unrelated draft intact.
+		if (resultUrl) clearSender();
+		revoked = true;
+	}
+
+	function resetForm() {
+		if (revoked) revoked = false;
+		else clearSender();
 		requestAnimationFrame(() => {
 			if (mode === 'text') document.getElementById('secret-input')?.focus();
 		});
@@ -227,29 +185,13 @@
 		}
 	}
 
-	function formatExpiry(iso: string): string {
-		try {
-			const d = new Date(iso);
-			const now = new Date();
-			const diffMs = d.getTime() - now.getTime();
-			if (diffMs <= 0) return 'soon';
-			const hours = Math.floor(diffMs / 3600000);
-			if (hours < 1) {
-				const mins = Math.max(1, Math.floor(diffMs / 60000));
-				return `${mins} minute${mins !== 1 ? 's' : ''}`;
-			}
-			if (hours < 48) return `${hours} hour${hours !== 1 ? 's' : ''}`;
-			const days = Math.floor(hours / 24);
-			return `${days} day${days !== 1 ? 's' : ''}`;
-		} catch {
-			return expiryLabel;
-		}
-	}
 </script>
+
+<svelte:window onpagehide={clearSender} />
 
 <svelte:head>
 	<title>passwd.page — Share a secret</title>
-	<meta name="description" content="Zero-knowledge password sharing. Encrypted client-side, auto-expires, optional burn after reading." />
+	<meta name="description" content="Share a password or file. Encrypted client-side, auto-expires, optional burn after reading." />
 </svelte:head>
 
 <main>
@@ -262,10 +204,15 @@
 				</svg>
 				<span class="brand-name">passwd.page</span>
 			</div>
-			<p class="subtitle">Share a secret</p>
+			<h1 class="subtitle" aria-live="polite">{heading}</h1>
 		</header>
 
-		{#if !resultUrl}
+		{#if revoked}
+			<div class="result-card" role="status">
+				<p class="result-info">Future retrievals have stopped. Copies already saved or in transit may still exist.</p>
+				<button type="button" class="btn-reset" onclick={resetForm}>Create another</button>
+			</div>
+		{:else if !resultUrl}
 			<form onsubmit={(e) => { e.preventDefault(); handleCreate(); }}>
 				<div class="tabs" role="tablist" aria-label="Secret type">
 					<button
@@ -297,6 +244,7 @@
 						<label for="secret-input" class="sr-only">Your secret</label>
 						<textarea
 							id="secret-input"
+							autocomplete="off"
 							bind:value={secret}
 							placeholder="Paste your secret here..."
 							rows="5"
@@ -316,6 +264,7 @@
 							<input
 								type="file"
 								class="file-input"
+								bind:this={fileInput}
 								onchange={onFileInput}
 								disabled={loading}
 							/>
@@ -338,12 +287,9 @@
 					<div class="control-group">
 						<label for="expiry-select">Expires in</label>
 						<select id="expiry-select" bind:value={expiresIn} disabled={loading}>
-							<option value="5m">5 minutes</option>
-							<option value="15m">15 minutes</option>
-							<option value="1h">1 hour</option>
-							<option value="24h">24 hours</option>
-							<option value="7d">7 days</option>
-							<option value="30d">30 days</option>
+							{#each Object.entries(EXPIRIES) as [value, label]}
+								<option {value}>{label}</option>
+							{/each}
 						</select>
 					</div>
 
@@ -372,49 +318,44 @@
 					</div>
 				</div>
 
-				<details
-					class="passphrase-section"
-					open={passphraseOpen}
-					ontoggle={(e) => (passphraseOpen = (e.currentTarget as HTMLDetailsElement).open)}
-				>
-					<summary class="passphrase-summary">
-						<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-						Require passphrase (optional)
-					</summary>
-					<div class="passphrase-body">
-						<p class="passphrase-hint">
-							Recipient must enter this passphrase to unlock. It's derived to a
-							key in their browser and never sent to the server.
-						</p>
-						<div class="passphrase-row">
-							<label for="passphrase-input" class="sr-only">Passphrase</label>
-							<input
-								id="passphrase-input"
-								type="password"
-								bind:value={passphrase}
-								placeholder="Passphrase"
-								autocomplete="new-password"
-								disabled={loading}
-							/>
-						</div>
-						<div class="passphrase-row">
-							<label for="passphrase-confirm-input" class="sr-only">Confirm passphrase</label>
-							<input
-								id="passphrase-confirm-input"
-								type="password"
-								bind:value={passphraseConfirm}
-								placeholder="Confirm passphrase"
-								autocomplete="new-password"
-								disabled={loading}
-							/>
-						</div>
-						{#if passphraseMismatch}
-							<p class="passphrase-mismatch" role="alert">Passphrases do not match.</p>
-						{:else if passphraseEnabled}
-							<p class="passphrase-ok">Passphrase set. Share it out-of-band (not in the link).</p>
+				{#if protectionAvailable}
+					<div class="protection">
+						<label class="toggle-label">
+							<input type="checkbox" bind:checked={protectedLink} disabled={loading || legacy}
+								onchange={() => clearPassphrase()} />
+							Require a passphrase
+						</label>
+						{#if protectedLink}
+							<p class="result-info">Use a strong, unique passphrase. Send it separately. The recipient needs a supported browser.</p>
+							<PassphraseField id="passphrase-input" bind:value={passphrase} disabled={loading} />
+							<PassphraseField id="passphrase-confirm-input" label="Confirm passphrase" bind:value={confirmation} disabled={loading} />
+							{#if confirmation && passphrase !== confirmation}
+								<p class="error" role="alert">Passphrases do not match.</p>
+							{:else if passphrase && !validPassphrase(passphrase)}
+								<p class="error" role="alert">Enter a valid Unicode passphrase.</p>
+							{/if}
 						{/if}
 					</div>
-				</details>
+				{/if}
+				<label class="toggle-label">
+					<input type="checkbox" bind:checked={legacy} disabled={loading || protectedLink} />
+					Create a legacy link for older clients
+				</label>
+				{#if legacy}
+					<p class="result-info">
+						Legacy links send the type hint to the server.
+						{#if mode === 'file'}
+							<strong class="warning" role="alert">Older clients can lose file data. Use an updated reader.</strong>
+						{/if}
+					</p>
+				{/if}
+				<p class="result-info">
+					{#if protectedLink}
+						The recipient can retrieve the encrypted share {burnLabel}. They need the full link and passphrase to unlock it.
+					{:else}
+						Anyone with the full link can retrieve this secret {burnLabel}.
+					{/if}
+				</p>
 
 				{#if errorMsg}
 					<div class="error" role="alert">{errorMsg}</div>
@@ -429,8 +370,9 @@
 					{/if}
 				</button>
 			</form>
+			<ReceiptControls disabled={loading} {onrevoked} />
 		{:else}
-			<div class="result" role="status">
+			<div class="result">
 				<div class="result-card">
 					<label for="result-url" class="sr-only">Secret link</label>
 					<input
@@ -451,7 +393,7 @@
 					</button>
 				</div>
 
-				{#if qrSvg}
+				{#if qrSvg && !unconfirmed}
 					<div class="qr-wrap">
 						<div class="qr-frame">
 							<div class="qr-svg">{@html qrSvg}</div>
@@ -461,9 +403,24 @@
 				{/if}
 
 				<p class="result-info">
-					This link will expire in <strong>{formatExpiry(resultExpiresAt)}</strong>.
-					Anyone with it can view the secret <strong>{burnLabel}</strong>.
+					{#if unconfirmed}
+						<strong class="warning">This link may still work. Keep the receipt to try revoking it again.</strong>
+					{:else}
+						Copy the entire link, including everything after the <strong>#</strong>.
+					{/if}
+					Expires <time datetime={resultExpiresAt}>{new Date(resultExpiresAt).toUTCString()}</time>.
+					{#if protectedLink && !unconfirmed}
+						<strong>Passphrase required.</strong> Send it through a separate channel.
+					{:else if !unconfirmed}
+						Anyone with the link can retrieve the secret <strong>{burnLabel}</strong>.
+					{/if}
 				</p>
+
+				{#if receipt}
+					<ReceiptControls {receipt} {onrevoked} onunconfirmed={() => unconfirmed = true} />
+				{:else}
+					<p class="result-info">No cancellation receipt is available for this link.</p>
+				{/if}
 
 				<button type="button" class="btn-reset" onclick={resetForm}>
 					Create another
@@ -703,6 +660,13 @@
 		box-shadow: 0 0 0 3px rgba(60, 242, 176, 0.12);
 	}
 
+	.protection {
+		border-block: 1px solid var(--line);
+		padding-block: 1rem;
+	}
+
+	.toggle-label input { accent-color: var(--mint); }
+
 	/* --- Toggle switch --- */
 
 	.toggle-label {
@@ -711,7 +675,6 @@
 		gap: 0.5rem;
 		cursor: pointer;
 		user-select: none;
-		white-space: nowrap;
 		font-size: 13px;
 		color: var(--ink-dim);
 	}
@@ -758,99 +721,6 @@
 	.toggle-input:focus-visible + .toggle-switch {
 		outline: 2px solid var(--mint);
 		outline-offset: 2px;
-	}
-
-	/* --- Passphrase section --- */
-
-	.passphrase-section {
-		border: 1px solid rgba(255, 255, 255, 0.07);
-		border-radius: var(--r-field);
-		background: rgba(0, 0, 0, 0.22);
-		padding: 0;
-		overflow: hidden;
-	}
-
-	.passphrase-summary {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		list-style: none;
-		padding: 0.65rem 0.9rem;
-		cursor: pointer;
-		font-size: 13px;
-		font-weight: 500;
-		color: var(--ink);
-		user-select: none;
-	}
-
-	.passphrase-summary::-webkit-details-marker { display: none; }
-
-	.passphrase-summary::after {
-		content: '';
-		margin-left: auto;
-		width: 7px;
-		height: 7px;
-		border-right: 1.5px solid var(--ink-faint);
-		border-bottom: 1.5px solid var(--ink-faint);
-		transform: rotate(45deg) translate(-2px, -2px);
-		transition: transform 0.15s;
-	}
-
-	.passphrase-section[open] .passphrase-summary::after {
-		transform: rotate(-135deg) translate(-2px, -2px);
-	}
-
-	.passphrase-summary:focus-visible {
-		outline: 2px solid var(--mint);
-		outline-offset: 2px;
-	}
-
-	.passphrase-body {
-		display: flex;
-		flex-direction: column;
-		gap: 0.6rem;
-		padding: 0.25rem 0.9rem 0.85rem;
-		border-top: 1px solid rgba(255, 255, 255, 0.05);
-	}
-
-	.passphrase-hint {
-		margin: 0.5rem 0 0.1rem;
-		font-size: 12px;
-		color: var(--ink-dim);
-		line-height: 1.5;
-	}
-
-	.passphrase-row input[type="password"] {
-		width: 100%;
-		box-sizing: border-box;
-		background: rgba(0, 0, 0, 0.3);
-		border: 1px solid rgba(255, 255, 255, 0.08);
-		border-radius: 10px;
-		color: var(--ink);
-		font-family: var(--font-body);
-		font-size: 14px;
-		padding: 0.55rem 0.8rem;
-		outline: none;
-		transition: border-color 0.2s, box-shadow 0.2s;
-	}
-
-	.passphrase-row input[type="password"]:focus {
-		border-color: var(--mint);
-		box-shadow: 0 0 0 3px rgba(60, 242, 176, 0.12);
-	}
-
-	.passphrase-row input[type="password"]:disabled { opacity: 0.5; }
-
-	.passphrase-mismatch {
-		margin: 0;
-		color: var(--danger);
-		font-size: 12px;
-	}
-
-	.passphrase-ok {
-		margin: 0;
-		color: var(--mint-dark);
-		font-size: 12px;
 	}
 
 	/* --- Create button --- */
@@ -1000,6 +870,11 @@
 		font-weight: 600;
 	}
 
+	.result-info .warning {
+		display: block;
+		color: var(--warning);
+	}
+
 	.btn-reset {
 		background: none;
 		border: none;
@@ -1009,6 +884,7 @@
 		font-weight: 500;
 		cursor: pointer;
 		padding: 0.4rem 0;
+		min-height: 44px;
 	}
 
 	.btn-reset:hover { color: var(--mint-deep); }

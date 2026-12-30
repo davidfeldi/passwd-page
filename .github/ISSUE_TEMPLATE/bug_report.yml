@@ -5,7 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for filing a bug! Please don't include real secrets or live links.
+        For security issues, [report privately](https://github.com/davidfeldi/passwd-page/security/advisories/new).
+        Omit real secrets, links, receipts and identifying logs.
   - type: textarea
     id: what-happened
     attributes:
