@@ -41,9 +41,23 @@ jobs:
           test "$(./passwd version)" = "$GITHUB_SHA"
           test "$(./passwd-mcp --version)" = "$GITHUB_SHA"
           go vet ./...
+          python3 -B -m unittest discover -s deploy
       - name: Check concurrency
         run: go test -race ./...
       - name: Verify persistent storage across container replacement
         run: |
           docker build -t passwd-page:check .
           ./deploy/check-restart.sh passwd-page:check
+
+      - name: Rehearse packaging on Linux without publishing
+        if: github.ref_type != 'tag'
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: 'v2.15.4'
+          args: release --snapshot --skip=publish
+      - name: Test packaged programs before tagging
+        if: github.ref_type != 'tag'
+        timeout-minutes: 3
+        run: |
+          python3 deploy/check-archives.py "$(jq -er .version dist/metadata.json)"
+          test -s dist/homebrew/Formula/passwd-page.rb
