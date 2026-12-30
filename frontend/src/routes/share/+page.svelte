@@ -1,17 +1,8 @@
 <script lang="ts">
-	import {
-		generateKey,
-		encrypt,
-		keyToBase64url,
-		deriveKeyFromPassphrase,
-		wrapInnerKey,
-		buildEnvelopeV2,
-		SALT_LENGTH
-	} from '$lib/crypto';
+	import { generateKey, encrypt, keyToBase64url } from '$lib/crypto';
+	import { bytesToBase64, formatBytes, MAX_FILE_BYTES } from '$lib/sharing/files';
 	import { createSecret, SECRET_TYPES, type SecretType } from '$lib/api';
 	import QRCode from 'qrcode';
-
-	const MAX_FILE_BYTES = 1_048_576; // 1 MiB
 
 	type Mode = 'text' | 'file';
 
@@ -37,68 +28,15 @@
 	// whenever the user switches back (unless they picked something else).
 	const effectiveType: SecretType = $derived(mode === 'file' ? 'file' : secretType);
 
-	// --- Passphrase (optional, client-side only) ---
-	let passphraseOpen = $state(false);
-	let passphrase = $state('');
-	let passphraseConfirm = $state('');
-
-	const passphraseMismatch = $derived(
-		passphraseOpen &&
-			passphrase.length > 0 &&
-			passphraseConfirm.length > 0 &&
-			passphrase !== passphraseConfirm
-	);
-
-	const passphraseEnabled = $derived(
-		passphraseOpen &&
-			passphrase.length > 0 &&
-			passphraseConfirm.length > 0 &&
-			passphrase === passphraseConfirm
-	);
-
-	const EXPIRY_LABELS: Record<string, string> = {
-		'5m': '5 minutes',
-		'15m': '15 minutes',
-		'1h': '1 hour',
-		'24h': '24 hours',
-		'7d': '7 days',
-		'30d': '30 days'
-	};
-
-	const expiryLabel = $derived(EXPIRY_LABELS[expiresIn] ?? '24 hours');
-
 	const burnLabel = $derived(burnAfterRead ? 'once' : 'until expiry');
 
 	const canSubmit = $derived(
-		(mode === 'text' ? secret.trim().length > 0 : selectedFile !== null) &&
-			!passphraseMismatch &&
-			!(passphraseOpen && (passphrase.length === 0 || passphraseConfirm.length === 0))
+		!loading && (mode === 'text' ? secret.trim().length > 0 : selectedFile !== null)
 	);
-
-	function formatBytes(n: number): string {
-		if (n < 1024) return `${n} B`;
-		if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
-		return `${(n / 1024 / 1024).toFixed(2)} MiB`;
-	}
-
-	// ArrayBuffer -> base64 (standard, for JSON transport). btoa is fine for
-	// small-ish payloads; we chunk to avoid call-stack limits on 1 MiB inputs.
-	function bytesToBase64(buf: ArrayBuffer): string {
-		const bytes = new Uint8Array(buf);
-		const CHUNK = 0x8000;
-		let binary = '';
-		for (let i = 0; i < bytes.length; i += CHUNK) {
-			binary += String.fromCharCode.apply(
-				null,
-				bytes.subarray(i, i + CHUNK) as unknown as number[]
-			);
-		}
-		return btoa(binary);
-	}
 
 	function pickFile(files: FileList | null | undefined) {
 		errorMsg = '';
-		if (!files || files.length === 0) return;
+		if (loading || !files || files.length === 0) return;
 		const f = files[0];
 		if (f.size > MAX_FILE_BYTES) {
 			selectedFile = null;
@@ -161,19 +99,7 @@
 			}
 
 			const key = await generateKey();
-			const innerCt = await encrypt(plaintext, key);
-
-			let ciphertext: string;
-			if (passphraseEnabled) {
-				// Stacked encryption: wrap the inner key with a passphrase-derived key.
-				const salt = crypto.getRandomValues(new Uint8Array(SALT_LENGTH));
-				const passKey = await deriveKeyFromPassphrase(passphrase, salt);
-				const { iv, wrapped } = await wrapInnerKey(key, passKey);
-				ciphertext = buildEnvelopeV2(innerCt, salt, iv, wrapped);
-			} else {
-				ciphertext = innerCt;
-			}
-
+			const ciphertext = await encrypt(plaintext, key);
 			const { id, expiresAt } = await createSecret(
 				ciphertext,
 				expiresIn,
@@ -183,6 +109,8 @@
 			const keyB64 = await keyToBase64url(key);
 			resultUrl = `${window.location.origin}/s/${id}#${keyB64}`;
 			resultExpiresAt = expiresAt;
+			secret = '';
+			selectedFile = null;
 			try {
 				qrSvg = await QRCode.toString(resultUrl, {
 					type: 'svg',
@@ -208,9 +136,6 @@
 		errorMsg = '';
 		copied = false;
 		qrSvg = '';
-		passphrase = '';
-		passphraseConfirm = '';
-		passphraseOpen = false;
 		requestAnimationFrame(() => {
 			if (mode === 'text') document.getElementById('secret-input')?.focus();
 		});
@@ -227,29 +152,11 @@
 		}
 	}
 
-	function formatExpiry(iso: string): string {
-		try {
-			const d = new Date(iso);
-			const now = new Date();
-			const diffMs = d.getTime() - now.getTime();
-			if (diffMs <= 0) return 'soon';
-			const hours = Math.floor(diffMs / 3600000);
-			if (hours < 1) {
-				const mins = Math.max(1, Math.floor(diffMs / 60000));
-				return `${mins} minute${mins !== 1 ? 's' : ''}`;
-			}
-			if (hours < 48) return `${hours} hour${hours !== 1 ? 's' : ''}`;
-			const days = Math.floor(hours / 24);
-			return `${days} day${days !== 1 ? 's' : ''}`;
-		} catch {
-			return expiryLabel;
-		}
-	}
 </script>
 
 <svelte:head>
 	<title>passwd.page — Share a secret</title>
-	<meta name="description" content="Zero-knowledge password sharing. Encrypted client-side, auto-expires, optional burn after reading." />
+	<meta name="description" content="Share a password or file. Encrypted client-side, auto-expires, optional burn after reading." />
 </svelte:head>
 
 <main>
@@ -372,49 +279,7 @@
 					</div>
 				</div>
 
-				<details
-					class="passphrase-section"
-					open={passphraseOpen}
-					ontoggle={(e) => (passphraseOpen = (e.currentTarget as HTMLDetailsElement).open)}
-				>
-					<summary class="passphrase-summary">
-						<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-						Require passphrase (optional)
-					</summary>
-					<div class="passphrase-body">
-						<p class="passphrase-hint">
-							Recipient must enter this passphrase to unlock. It's derived to a
-							key in their browser and never sent to the server.
-						</p>
-						<div class="passphrase-row">
-							<label for="passphrase-input" class="sr-only">Passphrase</label>
-							<input
-								id="passphrase-input"
-								type="password"
-								bind:value={passphrase}
-								placeholder="Passphrase"
-								autocomplete="new-password"
-								disabled={loading}
-							/>
-						</div>
-						<div class="passphrase-row">
-							<label for="passphrase-confirm-input" class="sr-only">Confirm passphrase</label>
-							<input
-								id="passphrase-confirm-input"
-								type="password"
-								bind:value={passphraseConfirm}
-								placeholder="Confirm passphrase"
-								autocomplete="new-password"
-								disabled={loading}
-							/>
-						</div>
-						{#if passphraseMismatch}
-							<p class="passphrase-mismatch" role="alert">Passphrases do not match.</p>
-						{:else if passphraseEnabled}
-							<p class="passphrase-ok">Passphrase set. Share it out-of-band (not in the link).</p>
-						{/if}
-					</div>
-				</details>
+				<p class="result-info">Anyone with the full link can retrieve this secret {burnLabel}.</p>
 
 				{#if errorMsg}
 					<div class="error" role="alert">{errorMsg}</div>
@@ -461,7 +326,8 @@
 				{/if}
 
 				<p class="result-info">
-					This link will expire in <strong>{formatExpiry(resultExpiresAt)}</strong>.
+					Copy the entire link, including everything after the <strong>#</strong>.
+					Expires <time datetime={resultExpiresAt}>{new Date(resultExpiresAt).toUTCString()}</time>.
 					Anyone with it can view the secret <strong>{burnLabel}</strong>.
 				</p>
 
@@ -758,99 +624,6 @@
 	.toggle-input:focus-visible + .toggle-switch {
 		outline: 2px solid var(--mint);
 		outline-offset: 2px;
-	}
-
-	/* --- Passphrase section --- */
-
-	.passphrase-section {
-		border: 1px solid rgba(255, 255, 255, 0.07);
-		border-radius: var(--r-field);
-		background: rgba(0, 0, 0, 0.22);
-		padding: 0;
-		overflow: hidden;
-	}
-
-	.passphrase-summary {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		list-style: none;
-		padding: 0.65rem 0.9rem;
-		cursor: pointer;
-		font-size: 13px;
-		font-weight: 500;
-		color: var(--ink);
-		user-select: none;
-	}
-
-	.passphrase-summary::-webkit-details-marker { display: none; }
-
-	.passphrase-summary::after {
-		content: '';
-		margin-left: auto;
-		width: 7px;
-		height: 7px;
-		border-right: 1.5px solid var(--ink-faint);
-		border-bottom: 1.5px solid var(--ink-faint);
-		transform: rotate(45deg) translate(-2px, -2px);
-		transition: transform 0.15s;
-	}
-
-	.passphrase-section[open] .passphrase-summary::after {
-		transform: rotate(-135deg) translate(-2px, -2px);
-	}
-
-	.passphrase-summary:focus-visible {
-		outline: 2px solid var(--mint);
-		outline-offset: 2px;
-	}
-
-	.passphrase-body {
-		display: flex;
-		flex-direction: column;
-		gap: 0.6rem;
-		padding: 0.25rem 0.9rem 0.85rem;
-		border-top: 1px solid rgba(255, 255, 255, 0.05);
-	}
-
-	.passphrase-hint {
-		margin: 0.5rem 0 0.1rem;
-		font-size: 12px;
-		color: var(--ink-dim);
-		line-height: 1.5;
-	}
-
-	.passphrase-row input[type="password"] {
-		width: 100%;
-		box-sizing: border-box;
-		background: rgba(0, 0, 0, 0.3);
-		border: 1px solid rgba(255, 255, 255, 0.08);
-		border-radius: 10px;
-		color: var(--ink);
-		font-family: var(--font-body);
-		font-size: 14px;
-		padding: 0.55rem 0.8rem;
-		outline: none;
-		transition: border-color 0.2s, box-shadow 0.2s;
-	}
-
-	.passphrase-row input[type="password"]:focus {
-		border-color: var(--mint);
-		box-shadow: 0 0 0 3px rgba(60, 242, 176, 0.12);
-	}
-
-	.passphrase-row input[type="password"]:disabled { opacity: 0.5; }
-
-	.passphrase-mismatch {
-		margin: 0;
-		color: var(--danger);
-		font-size: 12px;
-	}
-
-	.passphrase-ok {
-		margin: 0;
-		color: var(--mint-dark);
-		font-size: 12px;
 	}
 
 	/* --- Create button --- */
