@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/davidfeldi/passwd-page/internal/protocol"
 	"github.com/davidfeldi/passwd-page/internal/storage"
 )
 
@@ -21,7 +22,7 @@ func createV3Fixture(t *testing.T, router http.Handler, burn bool) string {
 	}
 	w := request(router, "POST", "/api/v3/secrets", body)
 	checkResponse(t, w, 201, "")
-	var created createResponse
+	var created protocol.CreateResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || !regexp.MustCompile("^v3_[a-f0-9]{32}$").MatchString(created.ID) {
 		t.Fatal("invalid v3 response")
 	}

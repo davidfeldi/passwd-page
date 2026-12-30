@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/davidfeldi/passwd-page/internal/protocol"
 	"github.com/davidfeldi/passwd-page/internal/storage"
 )
 
@@ -26,7 +27,7 @@ func createV3(store storage.Store) http.Handler {
 		if !decodeJSON(w, r, &req, true) {
 			return
 		}
-		saveShare(w, r, store, createRequest{
+		saveShare(w, r, store, protocol.CreateRequest{
 			Ciphertext: req.Ciphertext, ExpiresIn: req.ExpiresIn, BurnAfterRead: req.BurnAfterRead,
 		}, storage.V3)
 	})
