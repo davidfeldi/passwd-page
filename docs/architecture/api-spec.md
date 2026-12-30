@@ -37,7 +37,7 @@ The protected writer requires `PASSWD_PROTECTED_CREATION=true` and v3 writing en
 
 ## Explicit retrieval
 
-After validating the link, client capabilities and local destination, ask for an explicit action. Send the corresponding consume request above with an empty body and no transfer encoding. A legacy ID or an ID with the wrong profile is rejected before storage access. A successful response has status 200.
+After validating the link, client capabilities and local destination, ask for an explicit action. Send the corresponding consume request above with an empty body and no transfer encoding. Both consume and revoke require the literal path shown, with no percent encoding or query string. The server rejects noncanonical targets, legacy IDs and IDs with the wrong profile before storage access. A successful retrieval has status 200.
 
 ```json
 {"ciphertext":"<unpadded base64url>","burnAfterRead":true}

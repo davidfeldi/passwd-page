@@ -30,10 +30,16 @@ func createV3(store storage.Store, format storage.ShareFormat, enabled bool) htt
 	})
 }
 
+// Both actions can remove the only copy. Check the original target as well
+// as the decoded ID supplied by ServeMux before entering storage.
+func validActionTarget(r *http.Request, format storage.ShareFormat) bool {
+	return r.URL.RawPath == "" && r.URL.RawQuery == "" && !r.URL.ForceQuery &&
+		protocol.ValidID(r.PathValue("id"), format)
+}
+
 func consumeV3(store storage.Store, format storage.ShareFormat) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := r.PathValue("id")
-		if !protocol.ValidID(id, format) {
+		if !validActionTarget(r, format) {
 			writeError(w, http.StatusNotFound, "not_found", "Secret not found")
 			return
 		}
@@ -43,21 +49,20 @@ func consumeV3(store storage.Store, format storage.ShareFormat) http.Handler {
 			writeError(w, http.StatusBadRequest, "invalid_request", "Expected an empty request body")
 			return
 		}
-		retrieveShare(w, r, store, id, format)
+		retrieveShare(w, r, store, r.PathValue("id"), format)
 	})
 }
 
 func revokeV3(store storage.Store, format storage.ShareFormat) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := r.PathValue("id")
 		token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !protocol.ValidID(id, format) || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery ||
+		if !validActionTarget(r, format) ||
 			r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
 			len(r.Header.Values("Authorization")) != 1 || !bearer || !protocol.ValidRevokeToken(token) {
 			writeError(w, http.StatusNotFound, "not_found", "Secret not found")
 			return
 		}
-		revoked, err := store.Revoke(r.Context(), id, sha256.Sum256([]byte(token)))
+		revoked, err := store.Revoke(r.Context(), r.PathValue("id"), sha256.Sum256([]byte(token)))
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to revoke secret")
 			return

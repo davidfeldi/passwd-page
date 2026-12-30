@@ -49,6 +49,27 @@ func TestV3ExplicitConsume(t *testing.T) {
 	checkResponse(t, request(router, "POST", path, ""), 404, "not_found")
 }
 
+func TestNoncanonicalActionsPreserveOneTimeShare(t *testing.T) {
+	t.Setenv("PASSWD_DISABLE_V3_WRITES", "")
+	t.Setenv("PASSWD_PROTECTED_CREATION", "true")
+	router := NewServer(newTestStore(t)).httpServer.Handler
+	for _, endpoint := range []string{"/api/v3/secrets", "/api/v3p/secrets"} {
+		share := createGrant(t, router, endpoint, true)
+		base := endpoint + "/" + share.ID
+		for _, target := range []struct{ path, query string }{
+			{strings.Replace(base, "_", "%5F", 1), ""},
+			{base, "?"},
+			{base, "?extra=value"},
+		} {
+			consume := target.path + "/consume" + target.query
+			revoke := target.path + "/revoke" + target.query
+			checkResponse(t, request(router, "POST", consume, ""), 404, "not_found")
+			checkResponse(t, revokeRequest(router, revoke, share.RevokeToken), 404, "not_found")
+		}
+		checkResponse(t, request(router, "POST", base+"/consume", ""), 200, "")
+	}
+}
+
 func TestV3ValidationAndRollback(t *testing.T) {
 	t.Setenv("PASSWD_DISABLE_V3_WRITES", "")
 	store := newTestStore(t)
