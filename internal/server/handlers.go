@@ -2,7 +2,6 @@ package server
 
 import (
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -183,12 +182,7 @@ func GetSecret(store storage.Store) http.HandlerFunc {
 			return
 		}
 
-		// Validate ID format: 32 hex characters.
-		if len(id) != 32 {
-			writeError(w, http.StatusNotFound, "not_found", "Secret not found")
-			return
-		}
-		if _, err := hex.DecodeString(id); err != nil {
+		if !protocol.ValidID(id, protocol.Legacy) {
 			writeError(w, http.StatusNotFound, "not_found", "Secret not found")
 			return
 		}

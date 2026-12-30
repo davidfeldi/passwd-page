@@ -1,9 +1,7 @@
 package server
 
 import (
-	"encoding/hex"
 	"net/http"
-	"strings"
 
 	"github.com/davidfeldi/passwd-page/internal/protocol"
 	"github.com/davidfeldi/passwd-page/internal/storage"
@@ -32,18 +30,9 @@ func createV3(store storage.Store, format storage.ShareFormat, enabled bool) htt
 }
 
 func consumeV3(store storage.Store, format storage.ShareFormat) http.Handler {
-	prefix := storage.V3Prefix
-	if format == storage.Protected {
-		prefix = storage.ProtectedPrefix
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		suffix, ok := strings.CutPrefix(id, prefix)
-		if !ok || len(suffix) != 32 || suffix != strings.ToLower(suffix) {
-			writeError(w, http.StatusNotFound, "not_found", "Secret not found")
-			return
-		}
-		if _, err := hex.DecodeString(suffix); err != nil {
+		if !protocol.ValidID(id, format) {
 			writeError(w, http.StatusNotFound, "not_found", "Secret not found")
 			return
 		}

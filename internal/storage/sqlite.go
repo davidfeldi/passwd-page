@@ -131,14 +131,8 @@ func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 
 // Keep the full ID in the primary key so legacy lookups never match new records.
 func generateID(format ShareFormat) (string, error) {
-	var prefix string
-	switch format {
-	case Legacy:
-	case V3:
-		prefix = V3Prefix
-	case Protected:
-		prefix = ProtectedPrefix
-	default:
+	prefix, ok := format.IDPrefix()
+	if !ok {
 		return "", fmt.Errorf("unknown share format")
 	}
 	b := make([]byte, 16)
