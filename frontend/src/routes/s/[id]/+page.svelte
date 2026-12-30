@@ -1,44 +1,16 @@
 <script lang="ts">
 	import { page } from '$app/stores';
-	import {
-		base64urlToKey,
-		decrypt,
-		tryParseEnvelopeV2,
-		deriveKeyFromPassphrase,
-		unwrapInnerKey,
-		splitWrappedKey,
-		base64urlDecodeBytes,
-		type EnvelopeV2
-	} from '$lib/crypto';
+	import { base64urlToKey, decryptBytes } from '$lib/crypto';
 	import { getSecret, type SecretType } from '$lib/api';
-
-	type FilePayload = {
-		kind: 'file';
-		name: string;
-		mime: string;
-		size: number;
-		data: string; // base64
-	};
+	import { readLegacy, type Payload } from '$lib/sharing/legacy';
+	import { downloadFile, formatBytes, rawFile, type SharedFile } from '$lib/sharing/files';
 
 	type ViewState =
 		| { kind: 'ready' }
 		| { kind: 'loading' }
-		| {
-				kind: 'passphrase';
-				envelope: EnvelopeV2;
-				innerKey: CryptoKey;
-				burnAfterRead: boolean;
-				type: SecretType;
-		  }
-		| {
-				kind: 'revealed';
-				secret: string;
-				burnAfterRead: boolean;
-				expiresAt?: string;
-				file: FilePayload | null;
-				type: SecretType;
-		  }
-		| { kind: 'error'; code: 'not-found' | 'invalid-link' | 'decrypt-failed' | 'server-error' };
+		| { kind: 'cleared' }
+		| { kind: 'revealed'; payload: Payload; burnAfterRead: boolean }
+		| { kind: 'error'; code: keyof typeof errorMessages };
 
 	// Small human-friendly labels per type. Falls back to the raw value.
 	const typeLabels: Record<SecretType, string> = {
@@ -54,177 +26,59 @@
 
 	let state: ViewState = $state({ kind: 'ready' });
 	let copied = $state(false);
-	let passphraseInput = $state('');
-	let passphraseError = $state('');
-	let unlocking = $state(false);
+	let downloadFailed = $state(false);
 
-	function formatBytes(n: number): string {
-		if (n < 1024) return `${n} B`;
-		if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
-		return `${(n / 1024 / 1024).toFixed(2)} MiB`;
+	function save(file: SharedFile) {
+		downloadFailed = false;
+		try {
+			downloadFile(file);
+		} catch {
+			downloadFailed = true;
+		}
 	}
 
-	function tryParseFileEnvelope(text: string): FilePayload | null {
-		try {
-			const obj = JSON.parse(text);
-			if (
-				obj &&
-				typeof obj === 'object' &&
-				obj.kind === 'file' &&
-				typeof obj.name === 'string' &&
-				typeof obj.mime === 'string' &&
-				typeof obj.data === 'string'
-			) {
-				return obj as FilePayload;
-			}
-		} catch {
-			// Not JSON — treat as plain text.
-		}
-		return null;
-	}
-
-	function downloadFile() {
-		if (state.kind !== 'revealed' || !state.file) return;
-		const f = state.file;
-		try {
-			const binary = atob(f.data);
-			const bytes = new Uint8Array(binary.length);
-			for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-			const blob = new Blob([bytes], { type: f.mime || 'application/octet-stream' });
-			const url = URL.createObjectURL(blob);
-			const a = document.createElement('a');
-			a.href = url;
-			a.download = f.name;
-			document.body.appendChild(a);
-			a.click();
-			a.remove();
-			setTimeout(() => URL.revokeObjectURL(url), 1000);
-		} catch {
-			// decoding failure: ignore — UI still offers retry via re-click.
-		}
+	function clear() {
+		state = { kind: 'cleared' };
+		copied = false;
+		downloadFailed = false;
 	}
 
 	async function handleReveal() {
-		const keyStr = window.location.hash.slice(1);
-		if (!keyStr) {
+		if (state.kind !== 'ready') return;
+		const id = $page.params.id;
+		if (!id || !/^[a-f0-9]{32}$/i.test(id)) {
+			state = { kind: 'error', code: 'invalid-link' };
+			return;
+		}
+		state = { kind: 'loading' };
+		let key: CryptoKey;
+		try {
+			key = await base64urlToKey(window.location.hash.slice(1));
+		} catch {
 			state = { kind: 'error', code: 'invalid-link' };
 			return;
 		}
 
-		const id = $page.params.id;
-		state = { kind: 'loading' };
-
+		let res: Awaited<ReturnType<typeof getSecret>>;
 		try {
-			let key: CryptoKey;
-			try {
-				key = await base64urlToKey(keyStr);
-			} catch {
-				state = { kind: 'error', code: 'invalid-link' };
-				return;
-			}
-
-			let res: Awaited<ReturnType<typeof getSecret>>;
-			try {
-				res = await getSecret(id);
-			} catch (e: any) {
-				if (e?.message?.includes('not found') || e?.message?.includes('burned')) {
-					state = { kind: 'error', code: 'not-found' };
-				} else {
-					state = { kind: 'error', code: 'server-error' };
-				}
-				return;
-			}
-
-			// Check for v2 passphrase envelope. The stored ciphertext is normally
-			// a base64url blob, but for v2 it's a JSON string with { v: 2, ... }.
-			// Note: the file envelope lives INSIDE the inner plaintext, not here —
-			// tryParseEnvelopeV2 rejects non-v2 JSON so the two formats cannot
-			// collide.
-			const envelope = tryParseEnvelopeV2(res.ciphertext);
-			if (envelope) {
-				state = {
-					kind: 'passphrase',
-					envelope,
-					innerKey: key,
-					burnAfterRead: res.burnAfterRead,
-					type: res.type
-				};
-				return;
-			}
-
-			let plaintext: string;
-			try {
-				plaintext = await decrypt(res.ciphertext, key);
-			} catch {
-				state = { kind: 'error', code: 'decrypt-failed' };
-				return;
-			}
-
-			const file = tryParseFileEnvelope(plaintext);
-			state = {
-				kind: 'revealed',
-				secret: plaintext,
-				burnAfterRead: res.burnAfterRead,
-				file,
-				type: res.type
-			};
-		} catch {
-			state = { kind: 'error', code: 'server-error' };
+			res = await getSecret(id.toLowerCase());
+		} catch (error) {
+			state = { kind: 'error', code: error instanceof Error && error.message.includes('not found')
+				? 'not-found' : 'server-error' };
+			return;
 		}
-	}
-
-	async function handleUnlock() {
-		if (state.kind !== 'passphrase') return;
-		if (passphraseInput.length === 0) return;
-		unlocking = true;
-		passphraseError = '';
 		try {
-			const env = state.envelope;
-			const salt = base64urlDecodeBytes(env.salt);
-			const passKey = await deriveKeyFromPassphrase(passphraseInput, salt);
-			const { iv, wrapped } = splitWrappedKey(env.wrapped_key);
-
-			let innerKey: CryptoKey;
-			try {
-				innerKey = await unwrapInnerKey(wrapped, iv, passKey);
-			} catch {
-				passphraseError =
-					'Wrong passphrase. Note: this secret may have already been consumed by the server (burn-after-read). If you cannot unlock it, the secret is lost.';
-				unlocking = false;
-				return;
-			}
-
-			let plaintext: string;
-			try {
-				plaintext = await decrypt(env.inner_ct, innerKey);
-			} catch {
-				// Inner GCM failed even though unwrap succeeded — link/envelope corruption.
-				state = { kind: 'error', code: 'decrypt-failed' };
-				return;
-			}
-
-			const file = tryParseFileEnvelope(plaintext);
-			const burn = state.burnAfterRead;
-			const revealedType = state.type;
-			passphraseInput = '';
-			state = {
-				kind: 'revealed',
-				secret: plaintext,
-				burnAfterRead: burn,
-				file,
-				type: revealedType
-			};
+			const bytes = await decryptBytes(res.ciphertext, key);
+			state = { kind: 'revealed', payload: readLegacy(bytes, res.type), burnAfterRead: res.burnAfterRead };
 		} catch {
-			passphraseError = 'Unlock failed. Please try again.';
-		} finally {
-			unlocking = false;
+			state = { kind: 'error', code: 'decrypt-failed' };
 		}
 	}
 
 	async function copySecret() {
-		if (state.kind !== 'revealed') return;
+		if (state.kind !== 'revealed' || state.payload.kind !== 'text') return;
 		try {
-			await navigator.clipboard.writeText(state.secret);
+			await navigator.clipboard.writeText(state.payload.text);
 			copied = true;
 			setTimeout(() => (copied = false), 2000);
 		} catch {
@@ -232,7 +86,7 @@
 		}
 	}
 
-	const errorMessages: Record<string, { icon: string; title: string; detail: string }> = {
+	const errorMessages = {
 		'not-found': {
 			icon: '\u26A0',
 			title: 'Secret not found',
@@ -241,7 +95,7 @@
 		'invalid-link': {
 			icon: '\u26D4',
 			title: 'Invalid link',
-			detail: 'The decryption key is missing from the URL.'
+			detail: 'Check that the entire link is present, including the key after #.'
 		},
 		'decrypt-failed': {
 			icon: '\u2716',
@@ -250,8 +104,8 @@
 		},
 		'server-error': {
 			icon: '\u26A1',
-			title: 'Something went wrong',
-			detail: 'Something went wrong. Please try again.'
+			title: 'Transfer interrupted',
+			detail: 'The server may have removed its copy. For a one-time link, ask the sender for a new one.'
 		}
 	};
 </script>
@@ -276,6 +130,7 @@
 		{#if state.kind === 'ready'}
 			<div class="ready">
 				<p class="ready-msg">Someone shared a secret with you.</p>
+				<p class="note">For a one-time link, retrieval removes the server copy. Keep this tab open until you’ve saved the secret.</p>
 				<button type="button" class="btn-reveal" onclick={handleReveal}>
 					Reveal Secret
 				</button>
@@ -287,66 +142,36 @@
 				<p>Decrypting...</p>
 			</div>
 
-		{:else if state.kind === 'passphrase'}
-			<div class="passphrase-prompt" role="group" aria-label="Passphrase required">
-				<p class="passphrase-title">Passphrase required</p>
-				<p class="passphrase-sub">
-					The sender protected this secret with a passphrase. Enter it to unlock.
-				</p>
-				<form
-					onsubmit={(e) => {
-						e.preventDefault();
-						handleUnlock();
-					}}
-				>
-					<label for="unlock-input" class="sr-only">Passphrase</label>
-					<input
-						id="unlock-input"
-						type="password"
-						bind:value={passphraseInput}
-						placeholder="Enter passphrase"
-						autocomplete="off"
-						disabled={unlocking}
-					/>
-					<button
-						type="submit"
-						class="btn-unlock"
-						disabled={unlocking || passphraseInput.length === 0}
-					>
-						{#if unlocking}
-							<span class="spinner-sm" aria-hidden="true"></span>
-							Deriving key...
-						{:else}
-							Unlock
-						{/if}
-					</button>
-				</form>
-				{#if passphraseError}
-					<p class="passphrase-err" role="alert">{passphraseError}</p>
-				{/if}
+		{:else if state.kind === 'cleared'}
+			<div class="ready" role="status">
+				<p class="ready-msg">Cleared from this tab</p>
+				<p class="note">Your clipboard, downloads and browser history may still contain copies.</p>
+				<a href="/share" class="link-home">Share a secret</a>
 			</div>
 
 		{:else if state.kind === 'revealed'}
+			{@const payload = state.payload}
 			<div class="revealed" role="status">
 				<div class="type-label" aria-label="Secret type">
 					<span class="type-dot" aria-hidden="true"></span>
-					<span>{typeLabels[state.type] ?? state.type}</span>
+					<span>{typeLabels[payload.type] ?? payload.type}</span>
 				</div>
-				{#if state.file}
+				{#if payload.kind === 'file'}
+					{@const file = payload.file}
 					<div class="secret-card file-card">
 						<div class="file-info">
 							<p class="file-line">
-								<strong>File:</strong> {state.file.name}
-								<span class="file-meta">({state.file.mime}, {formatBytes(state.file.size)})</span>
+								<strong>File:</strong> {file.name}
+								<span class="file-meta">({file.mime}, {formatBytes(file.bytes.byteLength)})</span>
 							</p>
 						</div>
-						<button type="button" class="btn-download" onclick={downloadFile}>
-							Download {state.file.name}
+						<button type="button" class="btn-download" onclick={() => save(file)}>
+							Download {file.name}
 						</button>
 					</div>
 				{:else}
 					<div class="secret-card">
-						<pre class="secret-text">{state.secret}</pre>
+						<pre class="secret-text">{payload.text}</pre>
 						<button type="button" class="btn-copy" class:copied onclick={copySecret}>
 							{#if copied}
 								<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
@@ -357,15 +182,23 @@
 						</button>
 					</div>
 				{/if}
+				{#if payload.original}
+					{@const original = rawFile(payload.original)}
+					<button class="link-home secondary" onclick={() => save(original)}>Save original bytes</button>
+				{/if}
+				{#if downloadFailed}
+					<p class="note" role="alert">Download failed. Try saving again before leaving this tab.</p>
+				{/if}
 				<div class="warning-box" class:burn={state.burnAfterRead}>
 					{#if state.burnAfterRead}
 						<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-						<p>This secret has been destroyed. It cannot be viewed again.</p>
+						<p>The server removed its copy. Save what you need before closing this tab.</p>
 					{:else}
 						<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
 						<p>This secret will remain available until it expires.</p>
 					{/if}
 				</div>
+				<button type="button" class="link-home secondary" onclick={clear}>Clear from this tab</button>
 				<a href="/share" class="link-home">Share a secret</a>
 			</div>
 
@@ -494,120 +327,17 @@
 		to { opacity: 1; transform: translateY(0); filter: blur(0); }
 	}
 
-	/* --- State: Passphrase prompt --- */
-
-	.sr-only {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		padding: 0;
-		margin: -1px;
-		overflow: hidden;
-		clip: rect(0, 0, 0, 0);
-		white-space: nowrap;
-		border: 0;
-	}
-
-	.passphrase-prompt {
-		background: var(--glass-bg);
-		border: 1px solid var(--line);
-		border-radius: var(--r-card);
-		padding: 1.5rem 1.25rem;
-		box-shadow: var(--glass-shadow);
-		backdrop-filter: blur(24px);
-		-webkit-backdrop-filter: blur(24px);
-		animation: rise 0.4s cubic-bezier(0.2, 0.7, 0.2, 1) both;
-	}
-
-	.passphrase-title {
-		margin: 0 0 0.25rem;
-		font-family: var(--font-display);
-		font-size: 17px;
-		font-weight: 600;
-		color: var(--ink);
-	}
-
-	.passphrase-sub {
-		margin: 0 0 1rem;
-		font-size: 13px;
+	.note {
 		color: var(--ink-dim);
-		line-height: 1.5;
-	}
-
-	.passphrase-prompt form {
-		display: flex;
-		flex-direction: column;
-		gap: 0.6rem;
-	}
-
-	.passphrase-prompt input[type="password"] {
-		width: 100%;
-		box-sizing: border-box;
-		background: rgba(0, 0, 0, 0.3);
-		border: 1px solid rgba(255, 255, 255, 0.08);
-		border-radius: 10px;
-		color: var(--ink);
-		font-family: var(--font-body);
 		font-size: 14px;
-		padding: 0.65rem 0.85rem;
-		outline: none;
-		transition: border-color 0.2s, box-shadow 0.2s;
+		margin-bottom: 1.25rem;
 	}
 
-	.passphrase-prompt input[type="password"]:focus {
-		border-color: var(--mint);
-		box-shadow: 0 0 0 3px rgba(60, 242, 176, 0.12);
-	}
-
-	.btn-unlock {
-		width: 100%;
-		padding: 0.8rem 1rem;
-		background: linear-gradient(180deg, var(--mint), var(--mint-deep));
-		color: #04140d;
-		font-family: var(--font-body);
-		font-size: 14px;
-		font-weight: 600;
-		border: none;
-		border-radius: var(--r-pill);
+	.secondary {
+		border: 0;
+		background: transparent;
+		margin-right: 1rem;
 		cursor: pointer;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 0.5rem;
-		box-shadow:
-			inset 0 1px 0 rgba(255, 255, 255, 0.4),
-			0 12px 28px -12px var(--mint-glow);
-		transition: filter 0.2s, transform 0.1s;
-	}
-
-	.btn-unlock:hover:not(:disabled) { filter: brightness(1.06); }
-
-	.btn-unlock:active:not(:disabled) { transform: scale(0.99); }
-
-	.btn-unlock:disabled {
-		opacity: 0.35;
-		cursor: not-allowed;
-	}
-
-	.btn-unlock:focus-visible {
-		outline: 2px solid var(--mint);
-		outline-offset: 3px;
-	}
-
-	.spinner-sm {
-		width: 14px;
-		height: 14px;
-		border: 2px solid #04140d;
-		border-top-color: transparent;
-		border-radius: 50%;
-		animation: spin 0.6s linear infinite;
-	}
-
-	.passphrase-err {
-		margin: 0.75rem 0 0;
-		color: var(--danger);
-		font-size: 13px;
-		line-height: 1.5;
 	}
 
 	/* --- State: Revealed --- */
