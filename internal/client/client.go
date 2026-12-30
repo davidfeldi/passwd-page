@@ -48,34 +48,16 @@ func NewClient(serverURL string) *Client {
 	}
 }
 
-type createRequest struct {
-	Ciphertext    string `json:"ciphertext"`
-	ExpiresIn     string `json:"expiresIn"`
-	BurnAfterRead bool   `json:"burnAfterRead"`
-	Type          string `json:"type,omitempty"`
-}
-
-type createResponse struct {
-	ID        string `json:"id"`
-	ExpiresAt string `json:"expiresAt"`
-}
-
-type getResponse struct {
-	Ciphertext    string `json:"ciphertext"`
-	BurnAfterRead bool   `json:"burnAfterRead"`
-	Type          string `json:"type"`
-}
-
 func (c *Client) CreateSecret(ctx context.Context, ciphertext string, expiresIn string, burnAfterRead bool) (string, string, error) {
 	return c.CreateSecretWithType(ctx, ciphertext, expiresIn, burnAfterRead, "")
 }
 
 func (c *Client) CreateSecretWithType(ctx context.Context, ciphertext string, expiresIn string, burnAfterRead bool, secretType string) (string, string, error) {
-	body, err := json.Marshal(createRequest{ciphertext, expiresIn, burnAfterRead, secretType})
+	body, err := json.Marshal(protocol.CreateRequest{Ciphertext: ciphertext, ExpiresIn: expiresIn, BurnAfterRead: &burnAfterRead, Type: secretType})
 	if err != nil {
 		return "", "", err
 	}
-	var result createResponse
+	var result protocol.CreateResponse
 	err = c.request(ctx, http.MethodPost, "/api/secrets", body, &result)
 	return result.ID, result.ExpiresAt, err
 }
@@ -86,7 +68,7 @@ func (c *Client) GetSecret(ctx context.Context, id string) (string, bool, error)
 }
 
 func (c *Client) GetSecretWithType(ctx context.Context, id string) (string, bool, string, error) {
-	var result getResponse
+	var result protocol.GetResponse
 	if err := c.request(ctx, http.MethodGet, "/api/secrets/"+id, nil, &result); err != nil {
 		return "", false, "", err
 	}

@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/davidfeldi/passwd-page/internal/protocol"
 )
 
 func TestCreateSecret_Success(t *testing.T) {
@@ -21,7 +23,7 @@ func TestCreateSecret_Success(t *testing.T) {
 			t.Fatalf("expected User-Agent %q, got %q", userAgent, ua)
 		}
 
-		var req createRequest
+		var req protocol.CreateRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Fatalf("decode request: %v", err)
 		}
@@ -31,13 +33,13 @@ func TestCreateSecret_Success(t *testing.T) {
 		if req.ExpiresIn != "1h" {
 			t.Fatalf("expected expiresIn '1h', got %q", req.ExpiresIn)
 		}
-		if !req.BurnAfterRead {
+		if req.BurnAfterRead == nil || !*req.BurnAfterRead {
 			t.Fatal("expected burnAfterRead true")
 		}
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		json.NewEncoder(w).Encode(createResponse{
+		json.NewEncoder(w).Encode(protocol.CreateResponse{
 			ID:        "abcdef01234567890abcdef012345678",
 			ExpiresAt: "2026-04-06T13:00:00Z",
 		})
@@ -70,7 +72,7 @@ func TestGetSecret_Success(t *testing.T) {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(getResponse{
+		json.NewEncoder(w).Encode(protocol.GetResponse{
 			Ciphertext:    "dGVzdA",
 			BurnAfterRead: true,
 		})
