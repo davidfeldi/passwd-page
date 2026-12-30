@@ -23,9 +23,11 @@ type ShareFormat uint8
 const (
 	Legacy ShareFormat = iota
 	V3
+	Protected
 )
 
 const V3Prefix = "v3_"
+const ProtectedPrefix = "v3p_"
 
 // CreateParams holds the parameters for creating a new secret.
 type CreateParams struct {

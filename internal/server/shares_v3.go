@@ -3,7 +3,6 @@ package server
 import (
 	"encoding/hex"
 	"net/http"
-	"os"
 	"strings"
 
 	"github.com/davidfeldi/passwd-page/internal/protocol"
@@ -12,10 +11,9 @@ import (
 
 // V3 stores only the encrypted payload, expiry and read policy. Type hints
 // are inside the encrypted payload and cannot be supplied as cleartext.
-func createV3(store storage.Store) http.Handler {
-	disabled := strings.EqualFold(os.Getenv("PASSWD_DISABLE_V3_WRITES"), "true")
+func createV3(store storage.Store, format storage.ShareFormat, enabled bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if disabled {
+		if !enabled {
 			writeError(w, http.StatusServiceUnavailable, "writes_disabled", "New shares unavailable")
 			return
 		}
@@ -29,14 +27,18 @@ func createV3(store storage.Store) http.Handler {
 		}
 		saveShare(w, r, store, protocol.CreateRequest{
 			Ciphertext: req.Ciphertext, ExpiresIn: req.ExpiresIn, BurnAfterRead: req.BurnAfterRead,
-		}, storage.V3)
+		}, format)
 	})
 }
 
-func consumeV3(store storage.Store) http.Handler {
+func consumeV3(store storage.Store, format storage.ShareFormat) http.Handler {
+	prefix := storage.V3Prefix
+	if format == storage.Protected {
+		prefix = storage.ProtectedPrefix
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		suffix, ok := strings.CutPrefix(id, storage.V3Prefix)
+		suffix, ok := strings.CutPrefix(id, prefix)
 		if !ok || len(suffix) != 32 || suffix != strings.ToLower(suffix) {
 			writeError(w, http.StatusNotFound, "not_found", "Secret not found")
 			return
@@ -51,6 +53,6 @@ func consumeV3(store storage.Store) http.Handler {
 			writeError(w, http.StatusBadRequest, "invalid_request", "Expected an empty request body")
 			return
 		}
-		retrieveShare(w, r, store, id, storage.V3)
+		retrieveShare(w, r, store, id, format)
 	})
 }

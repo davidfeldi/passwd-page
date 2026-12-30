@@ -134,6 +134,8 @@ func generateID(format ShareFormat) (string, error) {
 	case Legacy:
 	case V3:
 		prefix = V3Prefix
+	case Protected:
+		prefix = ProtectedPrefix
 	default:
 		return "", fmt.Errorf("unknown share format")
 	}
