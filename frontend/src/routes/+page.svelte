@@ -493,7 +493,7 @@ passwd-page create --file .env --type env_file</pre>
   &#125;
 &#125;</pre>
 					<p class="gs-hint"><a href="https://github.com/davidfeldi/passwd-page/blob/main/docs/mcp.md">MCP setup guide</a></p>
-					<p class="gs-hint"><strong>Local delivery</strong> saves a file with a receipt. Other tools with file access may still read it.<br/>
+					<p class="gs-hint"><strong>Local delivery</strong> saves a file and returns only the status and byte count. Other tools with file access may still read it.<br/>
 					<strong>File sharing</strong> gives the agent a complete working link.<br/>
 					<strong>Plaintext tools</strong> expose secret inputs or results to the agent host.</p>
 				</div>

@@ -201,7 +201,7 @@ func runCreate(args []string) error {
 		return err
 	}
 	if opts.Version == "legacy" {
-		fmt.Fprintln(os.Stderr, "warning: older clients can lose file data. Use an updated reader")
+		fmt.Fprintln(os.Stderr, "warning: legacy mode exposes the type hint to the server. Older clients can lose file data. Use an updated reader")
 	}
 	var dst *localfile.Destination
 	if receiptPath != "" {

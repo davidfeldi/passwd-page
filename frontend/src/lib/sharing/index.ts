@@ -100,12 +100,12 @@ export async function inspectLink(id: string, fragment: string): Promise<Ordinar
 		}
 		if (version === 'v3p') {
 			const material = decodeKeyMaterial(privatePart);
-				try {
-					await checkProtectedReader();
-				} catch {
-					throw new RevealError('unsupported');
-				}
-				return { version, id, kind, material };
+			try {
+				await checkProtectedReader();
+			} catch {
+				throw new RevealError('unsupported');
+			}
+			return { version, id, kind, material };
 		}
 		return { version: 'v3', id, kind, key: await base64urlToKey(privatePart) };
 	} catch (error) {

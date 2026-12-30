@@ -100,7 +100,7 @@ changelog:
 # Homebrew tap. Requires:
 #   1. A public repo davidfeldi/homebrew-tap to exist.
 #   2. A repo secret TAP_GITHUB_TOKEN (PAT with contents:write on the tap repo),
-#      wired into .github/workflows/release.yml.
+#      used only by the final step of .github/workflows/release.yml.
 # Then: brew install davidfeldi/tap/passwd-page  (installs passwd-page + passwd-mcp)
 brews:
   - ids: [brew]

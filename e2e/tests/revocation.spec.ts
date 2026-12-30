@@ -114,3 +114,17 @@ test('MCP receipt stays local and requires separate approval to revoke', async (
   expect(mcp('revoke_secret', { receipt: name })).toEqual({ revoked: true });
   cli(['get'], Buffer.from(saved.url), false);
 });
+
+test('connection loss leaves a cancellable result until explicit retry', async ({ page }) => {
+  await newShare(page);
+  let attempts = 0;
+  await page.route('**/revoke', route => ++attempts === 1 ? route.abort('connectionreset') : route.continue());
+  await page.getByRole('button', { name: 'Revoke link' }).click();
+  const confirm = page.getByRole('button', { name: 'Confirm revocation' });
+  await confirm.click();
+  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('may still work');
+  expect(attempts).toBe(1);
+  await confirm.click();
+  await expect(page.getByRole('heading', { name: 'Link revoked' })).toBeVisible();
+  expect(attempts).toBe(2);
+});

@@ -35,7 +35,7 @@ jobs:
 
       - uses: goreleaser/goreleaser-action@v6
         with:
-          version: '~> v2'
+          version: 'v2.15.4'
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -43,7 +43,7 @@ jobs:
         timeout-minutes: 3
         run: |
           python3 deploy/check-archives.py "${GITHUB_REF_NAME#v}"
-          test -s dist/passwd-page.rb
+          test -s dist/homebrew/Formula/passwd-page.rb
       - name: Publish the verified draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -57,4 +57,4 @@ jobs:
           sha=$(gh api "$file" --jq .sha)
           gh api --method PUT "$file" -f sha="$sha" \
             -f message="Update passwd-page to $GITHUB_REF_NAME" \
-            -f content="$(base64 -w0 dist/passwd-page.rb)" --silent
+            -f content="$(base64 -w0 dist/homebrew/Formula/passwd-page.rb)" --silent

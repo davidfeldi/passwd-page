@@ -91,7 +91,7 @@ func tools() []tool {
 			"ttl":             {Type: "string", Description: "Expiration", Default: protocol.DefaultTTL, Enum: protocol.TTLs},
 			"type":            {Type: "string", Description: "Semantic hint", Default: hint, Enum: protocol.Types},
 			"burn_after_read": {Type: "boolean", Description: "Remove on first retrieval", Default: true},
-			"legacy":          {Type: "boolean", Description: "Create for an older server. Older clients can lose file data. Use an updated reader.", Default: false},
+			"legacy":          {Type: "boolean", Description: "Create for an older server. The type hint is visible to the server. Older clients can lose file data. Use an updated reader.", Default: false},
 		}}
 		if receipts {
 			s.Properties["receipt"] = receipt
@@ -99,7 +99,7 @@ func tools() []tool {
 		return s
 	}
 	list := []tool{
-		{Name: "deliver_secret", Description: "Save to an approved private local file. Returns a receipt. Requires PASSWD_MCP_WRITE_DIR and PASSWD_MCP_APPROVER.",
+		{Name: "deliver_secret", Description: "Save to an approved private local file. Returns saved status and byte count. Requires PASSWD_MCP_WRITE_DIR and PASSWD_MCP_APPROVER.",
 			InputSchema: toolSchema{Type: "object", Required: []string{"url", "path"}, Properties: map[string]property{"url": url, "path": path, "raw": {Type: "boolean", Description: "Keep the original legacy payload bytes"}}}},
 	}
 	if receipts {

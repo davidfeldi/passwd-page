@@ -51,8 +51,20 @@ make e2e
 
 Run `make test e2e` for a complete feature. CI also runs the race detector, vet,
 a container replacement check and a previous-reader check. To include the
-previous-reader check locally, set `PASSWD_PREVIOUS_CLI` to the absolute path
-of a CLI built from tag v3.0.3. All test links must point at the isolated server.
+v3.0.3 CLI and old-server rollback tests locally, use a checkout containing
+that tag and run the following from the repository root.
+
+```sh
+previous=$(./e2e/build-previous.sh)
+PASSWD_PREVIOUS_CLI="$previous/passwd" PASSWD_PREVIOUS_SERVER="$previous/passwd-server" make test e2e
+```
+
+The script builds the historical CLI and HTTP API in a new temporary directory.
+It substitutes a loopback listener and placeholder static index for the old
+server. Tests use disposable data. On release tags, GoReleaser prepares a
+draft and the workflow checks checksums, archive contents, native versions,
+readiness and embedded HTML before publishing. Update the Homebrew formula
+path in the workflow if a GoReleaser upgrade changes its output layout.
 
 ## Pull request workflow
 

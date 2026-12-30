@@ -36,6 +36,7 @@ Encrypt text or a file locally and send a link with an expiry. For ordinary shar
 
 - **End-to-end encrypted** -- AES-256-GCM, client-side
 - **Burn-after-read** -- secret is atomically deleted on first retrieval
+- **Sender revocation** -- cancel future reads using a private receipt for new versioned shares
 - **TTL expiry** -- unread secrets auto-expire (5m, 15m, 1h, 24h, 7d, or 30d)
 - **Browser UI, CLI tool, MCP tool server** -- choose the client that fits your workflow
 - **Single binary, self-hostable** -- Go binary with embedded frontend
@@ -83,7 +84,7 @@ The browser, CLI and MCP perform encryption locally. The [protocol guide](docs/a
 | `passwd-mcp` | User's machine | MCP tool server — Claude Code spawns it as a local subprocess |
 | `passwd` | User's machine | CLI client — encrypt and share from the terminal |
 
-The MCP host can retain tool arguments and results. A plaintext tool exposes secret values to the host. A tool that returns a complete link grants access to that share. Local delivery returns a receipt, but other tools with access to the destination can still read the saved file.
+The MCP host can retain tool arguments and results. A plaintext tool exposes secret values to the host. A tool that returns a complete link grants access to that share. Local delivery returns a status and byte count, but other tools with access to the destination can still read the saved file.
 
 ## Quick Start
 
@@ -125,7 +126,8 @@ passwd-page create --file .env --type env_file --ttl 24h
 printf '%s' "$FILE_LINK" | passwd-page get - --output ./received.env
 ```
 
-Use `--no-burn` to allow repeat reads until expiry. A file may contain up to
+Use `--binary` to send stdin as a file, including valid UTF-8. The `--type`
+option is a semantic hint. Use `--no-burn` to allow repeat reads until expiry. A file may contain up to
 1 MiB, including zero bytes. A link, QR code or terminal transcript can grant
 access to the share. Keep all three private.
 
@@ -160,21 +162,51 @@ binary path. Add the approval settings before use. `passwd-mcp --list-tools`
 lists the tools enabled in the current environment.
 
 **Upgrading MCP** — The default `deliver_secret` writes to a new local file and
-returns a receipt. Set `PASSWD_MCP_READ_DIR` to offer approved file sharing.
+returns a delivery confirmation. Set `PASSWD_MCP_READ_DIR` to offer approved file sharing.
 Existing workflows using `share_secret` or `retrieve_secret` require explicit
 `PASSWD_MCP_PLAINTEXT=true`. Those tools expose plaintext to the host.
 See [MCP setup and migration](docs/mcp.md).
+
+## Cancel a share
+
+On an updated server, the sender can revoke a new ordinary or protected link
+without an account. In the browser, choose **Revoke link** and confirm. To
+cancel later, choose **Save receipt** before leaving the result page. Return
+to the same site and choose **Open receipt** to load it. Opening the file
+prompts for confirmation.
+
+```sh
+# Run in a private directory. Send only the link printed to stdout.
+printf '%s' "$API_KEY" | passwd-page create --receipt ./sender.json
+
+# Later, using the same server
+passwd-page revoke --receipt ./sender.json
+```
+
+A receipt gives its holder permission to cancel the share. It contains no
+decryption key. Keep it out of chat, source control and shared download
+folders. The service does not issue replacements. If creation succeeds but
+the receipt cannot be saved, the CLI prints a warning and still returns the
+recipient link. Check the warning before sending that link. For MCP, use a
+[separate approved receipt directory](docs/mcp.md#optional-cancellation-receipts).
+
+Cancellation stops future retrievals. Recipients can keep copies they already
+received, including transfers in progress. Legacy links and shares created
+before this update do not have receipts.
 
 ## Compatibility
 
 | Link | Create and receive | How to use it |
 |---|---|---|
 | Ordinary v3 | Browser, CLI and MCP | Default for new shares. Upgrade readers first. |
-| Legacy | Browser, CLI and MCP | Select the legacy option, pass `--legacy` or use MCP `legacy: true` for older hosts or recipients. |
+| Legacy | Browser, CLI and MCP | For older hosts, choose legacy mode, CLI `--legacy` or MCP `legacy: true`. Use updated readers for files. |
 | Protected v3p | Browser only | Requires server opt-in and a separate passphrase. CLI and MCP decline before retrieval. |
 
 Version numbers here describe the **link format**. Earlier app releases including
-v3.0.3 use legacy links. A client never silently switches formats. For ambiguous
+v3.0.3 use legacy links. A client never silently switches formats. Older
+browsers and plaintext tools can lose file data. Use `--output PATH` or
+redirect CLI stdout for legacy reads. In MCP use `deliver_secret` for every
+legacy link, including text. For ambiguous
 legacy browser files, use the original-byte export, CLI `--raw --output PATH`
 or MCP `raw: true` to preserve the original decrypted data.
 
@@ -242,7 +274,7 @@ For readiness, storage, proxy trust, metrics and feature switches, see the
 ```
 passwd.page/
   cmd/passwd-server/     Web server with embedded frontend + SQLite
-  cmd/passwd/            CLI client (create, get, version)
+  cmd/passwd/            CLI client (create, get, revoke, version)
   cmd/passwd-mcp/        MCP tool server (JSON-RPC over stdio)
   pkg/crypto/            Shared AES-256-GCM encryption (Go)
   internal/server/       HTTP handlers, middleware (CSP, HSTS, rate limiting)
@@ -258,6 +290,9 @@ passwd.page/
 ```
 
 ## Security Model
+
+[Report a vulnerability privately](https://github.com/davidfeldi/passwd-page/security/advisories/new).
+See [SECURITY.md](SECURITY.md) for release support and disclosure guidance.
 
 ### Encryption
 
