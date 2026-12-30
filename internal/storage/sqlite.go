@@ -127,18 +127,26 @@ func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 	return s, nil
 }
 
-// generateID creates a 32-character hex string from 16 cryptographically random bytes.
-func generateID() (string, error) {
+// Keep the full ID in the primary key so legacy lookups never match new records.
+func generateID(format ShareFormat) (string, error) {
+	var prefix string
+	switch format {
+	case Legacy:
+	case V3:
+		prefix = V3Prefix
+	default:
+		return "", fmt.Errorf("unknown share format")
+	}
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return "", fmt.Errorf("generate id: %w", err)
 	}
-	return hex.EncodeToString(b), nil
+	return prefix + hex.EncodeToString(b), nil
 }
 
 // Create stores a new secret and returns its generated ID.
 func (s *SQLiteStore) Create(ctx context.Context, params CreateParams) (string, error) {
-	id, err := generateID()
+	id, err := generateID(params.Format)
 	if err != nil {
 		return "", err
 	}

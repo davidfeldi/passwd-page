@@ -16,6 +16,9 @@ func registerShares(mux *http.ServeMux, store storage.Store) {
 
 	handle(mux, "POST /api/secrets", creates.wrap(admit(CreateSecret(store))))
 	handle(mux, "GET /api/secrets/{id}", reads.wrap(GetSecret(store)))
+	handle(mux, "POST /api/v3/secrets", creates.wrap(admit(createV3(store))))
+	handle(mux, "POST /api/v3/secrets/{id}/consume", reads.wrap(consumeV3(store)))
+
 	missing := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "Not found")
 	})
