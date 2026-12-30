@@ -95,7 +95,7 @@ func TestV3Transport(t *testing.T) {
 			t.Fatal(err)
 		}
 		desc, err := Inspect(result.URL, OriginPolicy{Pinned: true, Server: srv.URL})
-		if err != nil || desc.File != p.File {
+		if err != nil || desc.KnownText() != !p.File {
 			t.Fatal("descriptor failed", err)
 		}
 		got, err := Consume(ctx, desc)

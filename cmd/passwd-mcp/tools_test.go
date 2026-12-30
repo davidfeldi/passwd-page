@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/davidfeldi/passwd-page/internal/protocol"
@@ -67,5 +71,27 @@ func TestCapabilities(t *testing.T) {
 	t.Setenv("PASSWD_MCP_PLAINTEXT", "true")
 	if len(tools()) != 3 {
 		t.Fatal("opt in failed")
+	}
+}
+
+func TestLegacyTextToolRefusesBeforeRetrieval(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/secrets" {
+			t.Error("spent a read or switched format")
+		}
+		w.WriteHeader(503)
+		io.WriteString(w, `{"error":{"code":"writes_disabled","message":"private marker"}}`)
+	}))
+	defer srv.Close()
+	t.Setenv("PASSWD_SERVER", srv.URL)
+	t.Setenv("PASSWD_MCP_PLAINTEXT", "true")
+	link := srv.URL + "/s/0123456789abcdef0123456789abcdef#" + strings.Repeat("A", 43)
+	denied := retrieve(arguments{URL: link}, false).Result.(toolResult)
+	if !denied.IsError || !strings.Contains(denied.Content[0].Text, "deliver_secret") {
+		t.Error("legacy link should require delivery")
+	}
+	paused := share(arguments{Secret: "test"}, false).Result.(toolResult)
+	if !paused.IsError || !strings.Contains(paused.Content[0].Text, "paused") || strings.Contains(paused.Content[0].Text, "private marker") {
+		t.Error("expected sanitized pause error")
 	}
 }

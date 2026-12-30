@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"unicode/utf8"
 
 	"github.com/davidfeldi/passwd-page/internal/client"
 	"github.com/davidfeldi/passwd-page/internal/sharing"
@@ -74,8 +73,8 @@ func retrieve(a arguments, local bool) response {
 		return shareError(err)
 	}
 	ctx := context.Background()
-	if !local && d.File {
-		return toolError("use deliver_secret for files")
+	if !local && !d.KnownText() {
+		return toolError("use deliver_secret for files and legacy links")
 	}
 	if local {
 		out, err := approvedOutput(ctx, a.Path)
@@ -99,15 +98,17 @@ func retrieve(a arguments, local bool) response {
 	if err != nil {
 		return shareError(err)
 	}
-	if !utf8.Valid(p.Data) || p.File {
-		return toolError("legacy binary retrieved, text unavailable. Request a new link and use deliver_secret")
-	}
 	return result(map[string]string{"secret": string(p.Data), "type": p.Type}, false)
 }
 
 // Never forward raw transport, path or server errors to the MCP host.
 func shareError(err error) response {
-	for _, safe := range []error{client.ErrNotFound, client.ErrRateLimited, sharing.ErrInvalidLink, sharing.ErrUnsupported, sharing.ErrOriginMismatch, sharing.ErrTooLarge} {
+	for _, safe := range []error{
+		client.ErrNotFound, client.ErrRateLimited, client.ErrRequestTooLarge,
+		client.ErrWritesDisabled, client.ErrStorageUnavailable, client.ErrInvalidRequest,
+		client.ErrInvalidTTL, client.ErrInvalidType, client.ErrMediaType,
+		sharing.ErrInvalidLink, sharing.ErrUnsupported, sharing.ErrOriginMismatch, sharing.ErrTooLarge,
+	} {
 		if errors.Is(err, safe) {
 			return toolError(safe.Error())
 		}

@@ -139,3 +139,53 @@ func invoke(t *testing.T, input []byte, args ...string) ([]byte, error) {
 	}
 	return data, runErr
 }
+
+func TestStdinKindAndHint(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/secrets" {
+			t.Error("unexpected endpoint")
+		}
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(protocol.CreateResponse{ID: "v3_0123456789abcdef0123456789abcdef", ExpiresAt: "2030-01-01T00:00:00Z"})
+	}))
+	defer srv.Close()
+	t.Setenv("PASSWD_SERVER", srv.URL)
+	for _, tc := range []struct {
+		args []string
+		data string
+		kind string
+	}{
+		{[]string{"--type", "file"}, "hello", "text"},
+		{[]string{"--type", "file", "hello"}, "", "text"},
+		{[]string{"--binary", "--type", "text"}, "hello", "file"},
+		{[]string{"--binary"}, "", "file"},
+		{[]string{"--type", "text"}, "\xff", "file"},
+	} {
+		link, err := invoke(t, []byte(tc.data), append([]string{"create"}, tc.args...)...)
+		if err != nil || !strings.Contains(string(link), "#v3."+tc.kind+".") {
+			t.Errorf("expected %s, got %v", tc.kind, err)
+		}
+	}
+	if _, err := invoke(t, nil, "create", "--binary", "hello"); err == nil {
+		t.Error("accepted --binary with positional input")
+	}
+}
+
+func TestLegacyRequiresByteSink(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("spent a read") }))
+	defer srv.Close()
+	link := srv.URL + "/s/0123456789abcdef0123456789abcdef#" + strings.Repeat("A", 43)
+	device, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer device.Close()
+	old := os.Stdout
+	os.Stdout = device
+	defer func() { os.Stdout = old }()
+	for _, args := range [][]string{{link}, {link, "--output", "-"}} {
+		if err := runGet(args); err == nil || !strings.Contains(err.Error(), "legacy") {
+			t.Fatal("accepted ambiguous output")
+		}
+	}
+}

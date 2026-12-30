@@ -89,7 +89,7 @@ func tools() []tool {
 			"ttl":             {Type: "string", Description: "Expiration", Default: protocol.DefaultTTL, Enum: protocol.TTLs},
 			"type":            {Type: "string", Description: "Semantic hint", Default: hint, Enum: protocol.Types},
 			"burn_after_read": {Type: "boolean", Description: "Remove on first retrieval", Default: true},
-			"legacy":          {Type: "boolean", Description: "Explicitly create for an older installation", Default: false},
+			"legacy":          {Type: "boolean", Description: "Create for an older server. Older clients can lose file data. Use an updated reader.", Default: false},
 		}}
 	}
 	list := []tool{
@@ -102,7 +102,7 @@ func tools() []tool {
 	if os.Getenv("PASSWD_MCP_PLAINTEXT") == "true" {
 		list = append(list,
 			tool{Name: "share_secret", Description: "Send plaintext through the host and return a complete share link.", InputSchema: schema("secret", prop("Plaintext visible to the host"), "text")},
-			tool{Name: "retrieve_secret", Description: "Return decrypted text to the host. Use deliver_secret for files.", InputSchema: toolSchema{Type: "object", Required: []string{"url"}, Properties: map[string]property{"url": url}}},
+			tool{Name: "retrieve_secret", Description: "Return decrypted text to the host. Use deliver_secret for files and legacy links.", InputSchema: toolSchema{Type: "object", Required: []string{"url"}, Properties: map[string]property{"url": url}}},
 		)
 	}
 	return list
@@ -143,17 +143,25 @@ func showConfig() {
 	if err != nil || bin == "" {
 		bin = "passwd-mcp"
 	}
+	env := map[string]string{"PASSWD_SERVER": server}
+	for key, fallback := range map[string]string{
+		"PASSWD_MCP_WRITE_DIR": "/home/me/private/inbox",
+		"PASSWD_MCP_APPROVER":  "/home/me/bin/confirm-transfer",
+	} {
+		if env[key] = os.Getenv(key); env[key] == "" {
+			env[key] = fallback
+		}
+	}
 	cfg := map[string]any{
 		"mcpServers": map[string]any{
 			"passwd": map[string]any{
 				"command": bin,
-				"env":     map[string]string{"PASSWD_SERVER": server},
+				"env":     env,
 			},
 		},
 	}
 	out, _ := json.MarshalIndent(cfg, "", "  ")
-	fmt.Println("# Add this to your MCP client config (e.g. Claude Code settings.json")
-	fmt.Println("# or Claude Desktop claude_desktop_config.json):")
+	fmt.Fprintln(os.Stderr, "Set the private directory and approval executable paths before using this configuration.")
 	fmt.Println(string(out))
 }
 
