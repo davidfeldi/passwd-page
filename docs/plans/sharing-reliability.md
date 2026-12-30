@@ -2,6 +2,8 @@
 
 **Implementation plan · baseline `8dfc4ba` · release candidate `e2e24a4`**
 
+See the [independent review and follow-up phases](review-follow-up.md) for the later fixes, cancellation receipts and disclosure policy.
+
 ## Implementation results
 
 The local candidate includes the ordinary sharing changes and the browser-only

@@ -63,3 +63,40 @@ MCP setup → [Private directory] [Approval helper] [Setup guide]
 ### Recovery
 
 Keep the additive nullable column on downgrade. A previous build cannot process cancellation receipts. Restore the current reader and revoke endpoint before offering creation again. Never restore a database snapshot to roll back application code. It can resurrect consumed or revoked links. A saved copy or a response already in flight cannot be recalled.
+
+## Verification and remaining release work
+
+Three fresh reviewers inspected the implementation against the original plan.
+Three different agents worked on the fixes and sender controls. The four
+standards findings and six grouped spec findings above overlap where a client
+behavior also departed from the shared contract. The most consequential issue
+on both axes was spending the only legacy read without a byte-safe destination.
+
+The follow-up changes are integrated in `9dbc221`. See the [sender guide](../../README.md#cancel-a-share),
+[API](../architecture/api-spec.md#sender-cancellation), [MCP setup](../mcp.md#optional-cancellation-receipts),
+[service upgrade](../../SELF_HOSTING.md#upgrade-1) and [security policy](../../SECURITY.md).
+Private vulnerability reporting was enabled and verified through GitHub's
+repository setting. No report was submitted.
+
+The final clean build passed Go tests, the race detector, vet, TypeScript,
+43 frontend tests, 41 Chromium scenarios and the disposable Docker replacement
+test. A separate race check ran simultaneous one-time retrieval and revocation
+100 times. Mobile and desktop confirmation dialogs and connection-loss retry
+were checked. The macOS linker emitted a nonfatal warning during race tests.
+
+The compatibility run uses the v3.0.3 client and server code from the pinned
+tag. The historical server's test listener is restricted to loopback, with
+a placeholder index because only its HTTP API and database are exercised.
+The same SQLite file survives upgrade, rollback and re-upgrade. The service
+unit instructions still require confirmation on an actual systemd host.
+
+The local GoReleaser snapshot used a native macOS arm64 server in place of the
+Linux release target. Archive contents, checksums, executable versions, readiness,
+embedded pages and the generated formula path were checked. A deliberately
+incorrect checksum failed as expected. The Linux release job, remote draft,
+publication and tap upload have not run. GoReleaser warns that the existing
+Homebrew formula configuration is being phased out. Revisit it before
+upgrading the pinned packaging tool.
+
+Protected creation stays disabled pending independent security review. A
+functional review by agents does not provide that assurance.
