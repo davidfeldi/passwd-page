@@ -6,6 +6,10 @@ The server applies security headers around the full router. API responses, share
 
 The server sets HSTS, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and disables DNS prefetch, camera, microphone and geolocation. The content security policy is maintained in `internal/server/csp.go`. The browser app uses the same origin as its API. No CORS permission is granted.
 
+## Browser assets
+
+The static shell uses system fonts and bundled JetBrains Mono. It requests no remote fonts, analytics or scripts. At startup, the server reads the embedded home, share and fallback pages and computes SHA-256 hashes of each page's inline SvelteKit bootstrap and any JSON-LD block. The script policy permits those exact blocks and same-origin assets. Inline styles remain available for layout. Verify the embedded build with the browser suite whenever the static adapter changes. Proxies must preserve the inline script bytes.
+
 ## Proxy trust
 
 By default, rate limits use the direct connection peer. To deploy behind a proxy, restrict backend ingress to the proxy and configure `PASSWD_TRUSTED_PROXIES` with a comma-separated list of its IP addresses or CIDR ranges. For example, a local reverse proxy on a dedicated host may use `PASSWD_TRUSTED_PROXIES=127.0.0.1,::1`. Trust only controlled proxy hops. Configure the public-facing proxy to replace incoming forwarded addresses with the observed network peer.

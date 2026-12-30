@@ -128,7 +128,7 @@
 				cols = Math.floor(window.innerWidth / 30);
 				drops = Array.from({ length: cols }, () => Math.random() * -60);
 				speeds = Array.from({ length: cols }, () => 0.6 + Math.random() * 0.8);
-				ctx.font = `${FONT}px 'Geist Mono', monospace`;
+				ctx.font = `${FONT}px 'JetBrains Mono', monospace`;
 			};
 			resize();
 
