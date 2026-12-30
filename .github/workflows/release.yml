@@ -39,7 +39,22 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # PAT with contents:write on davidfeldi/homebrew-tap (for the brew formula).
-          # Falls back to GITHUB_TOKEN if unset, which only works if the tap lives
-          # in this same repo/owner with the right permissions.
-          TAP_GITHUB_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+      - name: Verify the exact archives staged in the draft
+        timeout-minutes: 3
+        run: |
+          python3 deploy/check-archives.py "${GITHUB_REF_NAME#v}"
+          test -s dist/passwd-page.rb
+      - name: Publish the verified draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false
+      - name: Update Homebrew after publication
+        if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          GH_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+        run: |
+          file=repos/davidfeldi/homebrew-tap/contents/Formula/passwd-page.rb
+          sha=$(gh api "$file" --jq .sha)
+          gh api --method PUT "$file" -f sha="$sha" \
+            -f message="Update passwd-page to $GITHUB_REF_NAME" \
+            -f content="$(base64 -w0 dist/passwd-page.rb)" --silent

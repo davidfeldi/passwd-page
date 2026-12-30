@@ -106,11 +106,12 @@ brews:
   - ids: [brew]
     # Homebrew only loads formulae from Formula/ (root-level .rb is ignored by
     # modern brew), so write the formula there.
+    # Publish only after the workflow verifies the archives and releases the draft.
+    skip_upload: true
     directory: Formula
     repository:
       owner: davidfeldi
       name: homebrew-tap
-      token: "{{ .Env.TAP_GITHUB_TOKEN }}"
     homepage: https://passwd.page
     description: "Zero-knowledge secret sharing for humans and agents"
     license: "MIT"
@@ -124,7 +125,7 @@ release:
   github:
     owner: davidfeldi
     name: passwd-page
-  draft: false
+  draft: true
   prerelease: auto
   header: |
     ## passwd.page {{ .Tag }}

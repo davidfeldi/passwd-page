@@ -42,7 +42,7 @@ test('legacy file warning and text refusal preserve the one-time bytes', async (
   const { mcp, receive } = clients(baseURL!, sandbox);
   const proc = spawnSync(binary('passwd'), ['create', '--legacy', '--file', file], { env: { PASSWD_SERVER: baseURL } });
   expect(proc.status).toBe(0);
-  expect(proc.stderr.toString()).toMatch(/legacy/i);
+  expect(proc.stderr.toString()).toMatch(/older clients can lose file data/i);
   const link = proc.stdout.toString().trim();
   mcp('retrieve_secret', { url: link }, false);
   expect((await receive(page, 'mcp', link, sample)).equals(sample.bytes)).toBe(true);
