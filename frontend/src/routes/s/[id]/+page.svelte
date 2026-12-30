@@ -4,7 +4,7 @@
 	import PassphraseField from '$lib/sharing/PassphraseField.svelte';
 	import { validPassphrase } from '$lib/sharing/protected';
 	import { IDs, TYPES } from '$lib/api';
-	import { consume, inspectLink, RevealError, unlock, type PendingShare, type Payload } from '$lib/sharing';
+	import { consume, inspectURL, RevealError, unlock, type PendingShare, type Payload } from '$lib/sharing';
 	import { downloadFile, formatBytes, rawFile, type SharedFile } from '$lib/sharing/files';
 
 	type ViewState =
@@ -48,7 +48,7 @@
 		passphrase = '';
 		state = { kind: 'loading' };
 		try {
-			const link = await inspectLink($page.params.id ?? '', window.location.hash.slice(1));
+			const link = await inspectURL(new URL(window.location.href));
 			if (attempt !== generation) return;
 			const result = link.version === 'v3p'
 				? await unlock(link, entered, pending)

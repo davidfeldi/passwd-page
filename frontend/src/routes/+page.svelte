@@ -480,15 +480,19 @@ passwd-page create --file .env --type env_file</pre>
 				</div>
 				<div class="card gs-card sr">
 					<h3>AI Agent</h3>
-					<p class="gs-desc">Check which tools your agent host can access.</p>
-					<pre class="code-block"><span class="c-dim">// claude code settings.json</span>
-&#123;
+					<p class="gs-desc">Install <code>passwd-mcp</code>. Set up a private directory and an approval helper, then update these paths in your MCP host.</p>
+					<pre class="code-block">&#123;
   "mcpServers": &#123;
     "passwd": &#123;
-      "command": "passwd-mcp"
+      "command": "passwd-mcp",
+      "env": &#123;
+        "PASSWD_MCP_WRITE_DIR": "/home/me/private/inbox",
+        "PASSWD_MCP_APPROVER": "/home/me/bin/confirm-transfer"
+      &#125;
     &#125;
   &#125;
 &#125;</pre>
+					<p class="gs-hint"><a href="https://github.com/davidfeldi/passwd-page/blob/main/docs/mcp.md">MCP setup guide</a></p>
 					<p class="gs-hint"><strong>Local delivery</strong> saves a file with a receipt. Other tools with file access may still read it.<br/>
 					<strong>File sharing</strong> gives the agent a complete working link.<br/>
 					<strong>Plaintext tools</strong> expose secret inputs or results to the agent host.</p>
@@ -1225,6 +1229,8 @@ passwd-page create --file .env --type env_file</pre>
 	.accent-text { color: var(--mint); font-weight: 600; text-shadow: 0 0 16px var(--mint-glow); }
 
 	/* ── Getting started ── */
+	.gs-card { min-width: 0; }
+
 	.gs-card h3 {
 		font-family: var(--font-display);
 		font-size: 18px;

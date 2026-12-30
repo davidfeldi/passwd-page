@@ -49,7 +49,10 @@ export function createErrorMessage(error: unknown) {
 		switch (error.status) {
 			case 413: return 'This share is too large. Use less text or a file up to 1 MiB.';
 			case 429: return 'Too many shares. Wait a minute and try again.';
-			case 503: return 'Storage is temporarily unavailable. Try again later.';
+			case 503:
+				if (error.code === 'writes_disabled') return 'New links are paused on this server.';
+				if (error.code === 'storage_unavailable') return 'Storage is temporarily unavailable. Try again later.';
+				return 'This server is temporarily unavailable. Try again later.';
 		}
 	}
 	return 'Unable to create a link. Check your connection and server settings.';
@@ -70,6 +73,15 @@ export class RevealError extends Error {
 	constructor(readonly code: 'invalid-link' | 'unsupported' | 'not-found' | 'rate-limit' | 'decrypt-failed' | 'server-error') {
 		super(code);
 	}
+}
+
+// URL.search alone misses an empty query marker. Require the exact public path
+// so neither query data nor escaped IDs can be discarded by the router.
+export async function inspectURL(url: URL) {
+	if (!url.pathname.startsWith('/s/') || url.href !== url.origin + url.pathname + url.hash) {
+		throw new RevealError('invalid-link');
+	}
+	return inspectLink(url.pathname.slice(3), url.hash.slice(1));
 }
 
 // No request is made until the entire link is recognized and its key imports.
