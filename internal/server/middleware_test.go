@@ -10,9 +10,9 @@ import (
 )
 
 func TestSecurityHeaders(t *testing.T) {
-	handler := SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-	}))
+	}), contentSecurityPolicy(nil))
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
@@ -39,7 +39,7 @@ func TestSecurityHeaders(t *testing.T) {
 }
 
 func TestRateLimit_UnderLimit(t *testing.T) {
-	handler := RateLimit(10, 30, time.Minute)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := newRateLimiter(30, time.Minute, nil).wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
@@ -74,7 +74,7 @@ func TestRateLimit_UnderLimit(t *testing.T) {
 
 func TestRateLimit_ExceedsLimit(t *testing.T) {
 	createLimit := 3
-	handler := RateLimit(createLimit, 30, time.Minute)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := newRateLimiter(createLimit, time.Minute, nil).wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
@@ -109,45 +109,26 @@ func TestRateLimit_ExceedsLimit(t *testing.T) {
 		t.Error("missing Retry-After header on 429 response")
 	}
 
-	// GET requests from the same IP should still succeed (separate bucket).
-	req = httptest.NewRequest(http.MethodGet, "/", nil)
-	req.RemoteAddr = "10.0.0.1:9999"
-	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET after POST limit: got status %d, want %d", rec.Code, http.StatusOK)
-	}
 }
 
-func TestRateLimit_XForwardedFor(t *testing.T) {
-	createLimit := 2
-	handler := RateLimit(createLimit, 30, time.Minute)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-
-	// Two requests from same X-Forwarded-For IP should exhaust limit.
-	for i := 0; i < createLimit; i++ {
-		req := httptest.NewRequest(http.MethodPost, "/", nil)
-		req.RemoteAddr = "127.0.0.1:1234"
-		req.Header.Set("X-Forwarded-For", "203.0.113.50, 70.41.3.18")
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusOK {
-			t.Fatalf("request %d: got status %d, want %d", i, rec.Code, http.StatusOK)
+func TestClientIP(t *testing.T) {
+	const peer = "127.0.0.1"
+	const trusted = "127.0.0.1, 192.0.2.0/24"
+	for _, tc := range []struct{ config, forwarded, want string }{
+		{"", "203.0.113.1", peer},
+		{"192.0.2.0/24", "203.0.113.1", peer},
+		{trusted, "203.0.113.1, 192.0.2.1", "203.0.113.1"},
+		{trusted, "198.51.100.8, 203.0.113.1, 192.0.2.1", "203.0.113.1"},
+		{trusted, "203.0.113.1, malformed", peer},
+		{trusted + ",bad", "203.0.113.1", peer},
+		{trusted, "::ffff:203.0.113.1", "203.0.113.1"},
+	} {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = peer + ":1234"
+		req.Header.Set("X-Forwarded-For", tc.forwarded)
+		if got := parseTrustedProxies(tc.config).clientIP(req); got != tc.want {
+			t.Errorf("clientIP(%+v) = %q", tc, got)
 		}
-	}
-
-	// Third should be blocked.
-	req := httptest.NewRequest(http.MethodPost, "/", nil)
-	req.RemoteAddr = "127.0.0.1:1234"
-	req.Header.Set("X-Forwarded-For", "203.0.113.50, 70.41.3.18")
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("got status %d, want %d", rec.Code, http.StatusTooManyRequests)
 	}
 }
 
@@ -180,21 +161,5 @@ func TestMaxBodySize(t *testing.T) {
 
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("large body: got status %d, want %d", rec.Code, http.StatusRequestEntityTooLarge)
-	}
-}
-
-func TestRequestLogger(t *testing.T) {
-	handler := RequestLogger(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusCreated)
-	}))
-
-	req := httptest.NewRequest(http.MethodPost, "/api/secrets", nil)
-	req.RemoteAddr = "192.168.1.1:8080"
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	// Verify the inner handler's status code is preserved.
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("got status %d, want %d", rec.Code, http.StatusCreated)
 	}
 }
