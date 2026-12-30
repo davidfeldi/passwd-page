@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/davidfeldi/passwd-page/internal/localfile"
 	"github.com/davidfeldi/passwd-page/internal/sharing"
 )
 
@@ -240,22 +241,16 @@ func runGet(args []string) error {
 
 	// Reserve the destination before consuming a one-time share. Never use
 	// the sender's filename as a local path or overwrite an existing file.
-	dst := os.Stdout
+	var dst *localfile.Destination
 	if output != "" && output != "-" {
-		dst, err = os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		dst, err = localfile.Reserve(output)
 		if err != nil {
 			return fmt.Errorf("cannot create output file (choose a new, writable path)")
 		}
+		defer dst.Cleanup()
 	}
 	p, err := sharing.Consume(context.Background(), desc)
 	if err != nil {
-		if dst != os.Stdout {
-			info, statErr := dst.Stat()
-			dst.Close()
-			if current, e := os.Lstat(output); statErr == nil && e == nil && os.SameFile(info, current) {
-				os.Remove(output)
-			}
-		}
 		return err
 	}
 	if p.Type != "text" {
@@ -266,11 +261,10 @@ func runGet(args []string) error {
 		// Preserve legacy stdout behavior. Explicit export decodes the file.
 		data = p.Original
 	}
-	_, err = dst.Write(data)
-	if dst != os.Stdout {
-		if closeErr := dst.Close(); err == nil {
-			err = closeErr
-		}
+	if dst != nil {
+		err = dst.Save(data)
+	} else {
+		_, err = os.Stdout.Write(data)
 	}
 	if err != nil {
 		return fmt.Errorf("cannot write output (the share may already be consumed)")

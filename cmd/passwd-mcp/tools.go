@@ -82,7 +82,7 @@ func retrieve(a arguments, local bool) response {
 		if err != nil {
 			return toolError(err.Error())
 		}
-		defer out.cleanup()
+		defer out.Cleanup()
 		p, err := sharing.Consume(ctx, d)
 		if err != nil {
 			return shareError(err)
@@ -90,7 +90,7 @@ func retrieve(a arguments, local bool) response {
 		if a.Raw && p.Original != nil {
 			p.Data = p.Original
 		}
-		if err := out.save(p.Data); err != nil {
+		if err := out.Save(p.Data); err != nil {
 			return toolError("could not save file after retrieval, the link may have been consumed")
 		}
 		return result(map[string]any{"saved": true, "bytes": len(p.Data)}, false)

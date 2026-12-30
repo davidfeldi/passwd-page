@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/davidfeldi/passwd-page/internal/localfile"
 	"github.com/davidfeldi/passwd-page/internal/sharing"
 )
 
@@ -67,53 +68,14 @@ func approvedInput(ctx context.Context, name string) ([]byte, error) {
 	return sharing.ReadBounded(f)
 }
 
-// Reserve a new private file before consuming a share. On error remove only
-// the file we created, never a replacement at the same path.
-type destination struct {
-	file  *os.File
-	info  os.FileInfo
-	saved bool
-}
-
-func approvedOutput(ctx context.Context, name string) (*destination, error) {
+func approvedOutput(ctx context.Context, name string) (*localfile.Destination, error) {
 	path, err := approvedPath(ctx, "deliver_secret", name)
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	out, err := localfile.Reserve(path)
 	if err != nil {
 		return nil, errFile
 	}
-	info, err := f.Stat()
-	if err != nil {
-		f.Close()
-		return nil, errFile
-	}
-	return &destination{file: f, info: info}, nil
-}
-
-func (d *destination) cleanup() {
-	if d.saved {
-		return
-	}
-	d.file.Close()
-	path := d.file.Name()
-	if current, err := os.Lstat(path); err == nil && os.SameFile(d.info, current) {
-		os.Remove(path)
-	}
-}
-
-func (d *destination) save(data []byte) error {
-	if _, err := d.file.Write(data); err != nil {
-		return err
-	}
-	if err := d.file.Close(); err != nil {
-		return err
-	}
-	current, err := os.Lstat(d.file.Name())
-	if err != nil || !os.SameFile(d.info, current) {
-		return errFile
-	}
-	d.saved = true
-	return nil
+	return out, nil
 }
