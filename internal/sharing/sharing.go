@@ -60,6 +60,7 @@ type Descriptor struct {
 	id     string
 	key    []byte
 	File   bool
+	v3     bool
 }
 
 func ReadBounded(r io.Reader) ([]byte, error) {
@@ -73,7 +74,13 @@ func ReadBounded(r io.Reader) ([]byte, error) {
 	return data, nil
 }
 
-func validLegacyID(id string) bool {
+func validID(id string, v3 bool) bool {
+	if v3 {
+		if !strings.HasPrefix(id, "v3_") || strings.ToLower(id) != id {
+			return false
+		}
+		id = strings.TrimPrefix(id, "v3_")
+	}
 	if len(id) != 32 {
 		return false
 	}
@@ -103,29 +110,45 @@ func Create(ctx context.Context, p Payload, opts Options) (Created, error) {
 	if !p.File && len(p.Data) == 0 {
 		return Created{}, errors.New("secret is empty")
 	}
-	if opts.Version != "" && opts.Version != "legacy" {
+	if opts.Version != "" && opts.Version != "v3" && opts.Version != "legacy" {
 		return Created{}, ErrUnsupported
 	}
 	base, err := client.ResolveServer(opts.Server)
 	if err != nil {
 		return Created{}, err
 	}
+	v3 := opts.Version != "legacy"
+	plain := p.Data
+	if v3 {
+		plain, err = encodeV3(p)
+		if err != nil {
+			return Created{}, err
+		}
+	}
 	key, err := crypto.GenerateKey()
 	if err != nil {
 		return Created{}, err
 	}
-	ciphertext, err := crypto.Encrypt(p.Data, key)
+	ciphertext, err := crypto.Encrypt(plain, key)
 	if err != nil {
 		return Created{}, err
 	}
-	id, expires, err := client.NewClient(base).CreateSecretWithType(ctx, ciphertext, opts.TTL, !opts.Reusable, p.Type)
+	c := client.NewClient(base)
+	var id, expires string
+	fragment := crypto.KeyToBase64url(key)
+	if v3 {
+		id, expires, err = c.CreateV3(ctx, ciphertext, opts.TTL, !opts.Reusable)
+		fragment = "v3." + kind(p.File) + "." + fragment
+	} else {
+		id, expires, err = c.CreateSecretWithType(ctx, ciphertext, opts.TTL, !opts.Reusable, p.Type)
+	}
 	if err != nil {
 		return Created{}, err
 	}
-	if _, err := time.Parse(time.RFC3339, expires); err != nil || !validLegacyID(id) {
+	if _, err := time.Parse(time.RFC3339, expires); err != nil || !validID(id, v3) {
 		return Created{}, client.ErrInvalidResponse
 	}
-	return Created{URL: base + "/s/" + strings.ToLower(id) + "#" + crypto.KeyToBase64url(key), ExpiresAt: expires}, nil
+	return Created{URL: base + "/s/" + strings.ToLower(id) + "#" + fragment, ExpiresAt: expires}, nil
 }
 
 func Inspect(raw string, policy OriginPolicy) (Descriptor, error) {
@@ -149,24 +172,42 @@ func Inspect(raw string, policy OriginPolicy) (Descriptor, error) {
 		origin = base
 	}
 	id := strings.TrimPrefix(u.Path, "/s/")
-	if strings.Contains(id, "_") {
+	d := Descriptor{origin: origin, id: strings.ToLower(id), v3: strings.HasPrefix(id, "v3_")}
+	fragment := u.Fragment
+	if d.v3 {
+		switch {
+		case strings.HasPrefix(fragment, "v3.file."):
+			d.File = true
+		case strings.HasPrefix(fragment, "v3.text."):
+		default:
+			return Descriptor{}, ErrUnsupported
+		}
+		fragment = strings.TrimPrefix(fragment, "v3."+kind(d.File)+".")
+	} else if strings.Contains(id, "_") {
 		return Descriptor{}, ErrUnsupported
 	}
-	if !validLegacyID(id) || len(u.Fragment) != 43 {
+	if !validID(id, d.v3) || len(fragment) != 43 {
 		return Descriptor{}, ErrInvalidLink
 	}
-	key, err := crypto.Base64urlToKey(u.Fragment)
-	if err != nil || crypto.KeyToBase64url(key) != u.Fragment {
+	d.key, err = crypto.Base64urlToKey(fragment)
+	if err != nil || crypto.KeyToBase64url(d.key) != fragment {
 		return Descriptor{}, ErrInvalidLink
 	}
-	return Descriptor{origin: origin, id: strings.ToLower(id), key: key}, nil
+	return d, nil
 }
 
 func Consume(ctx context.Context, d Descriptor) (Payload, error) {
 	if d.origin == "" || d.id == "" || len(d.key) != 32 {
 		return Payload{}, ErrInvalidLink
 	}
-	ciphertext, _, hint, err := client.NewClient(d.origin).GetSecretWithType(ctx, d.id)
+	c := client.NewClient(d.origin)
+	var ciphertext, hint string
+	var err error
+	if d.v3 {
+		ciphertext, err = c.ConsumeV3(ctx, d.id)
+	} else {
+		ciphertext, _, hint, err = c.GetSecretWithType(ctx, d.id)
+	}
 	if err != nil {
 		if errors.Is(err, client.ErrNotFound) || errors.Is(err, client.ErrRateLimited) {
 			return Payload{}, err
@@ -176,6 +217,9 @@ func Consume(ctx context.Context, d Descriptor) (Payload, error) {
 	plain, err := crypto.Decrypt(ciphertext, d.key)
 	if err != nil {
 		return Payload{}, errors.New("decryption failed (a one-time link may already have been used)")
+	}
+	if d.v3 {
+		return decodeV3(plain, d.File)
 	}
 	return decodeLegacy(plain, hint), nil
 }
