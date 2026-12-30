@@ -22,11 +22,17 @@ const (
 )
 
 var (
-	ErrNotFound        = errors.New("secret not found")
-	ErrRateLimited     = errors.New("rate limited")
-	ErrServerError     = errors.New("server error")
-	ErrInvalidResponse = errors.New("invalid server response")
-	ErrRequestTooLarge = errors.New("encoded request exceeds the server size limit")
+	ErrWritesDisabled     = errors.New("new links are paused on this server")
+	ErrStorageUnavailable = errors.New("server storage unavailable")
+	ErrInvalidRequest     = errors.New("invalid request")
+	ErrInvalidTTL         = errors.New("invalid TTL")
+	ErrInvalidType        = errors.New("invalid secret type")
+	ErrMediaType          = errors.New("unsupported media type")
+	ErrNotFound           = errors.New("secret not found")
+	ErrRateLimited        = errors.New("rate limited")
+	ErrServerError        = errors.New("server error")
+	ErrInvalidResponse    = errors.New("invalid server response")
+	ErrRequestTooLarge    = errors.New("encoded request exceeds the server size limit")
 )
 
 type Client struct {
@@ -77,6 +83,9 @@ func (c *Client) GetSecret(ctx context.Context, id string) (string, bool, error)
 }
 
 func (c *Client) GetSecretWithType(ctx context.Context, id string) (string, bool, string, error) {
+	if !protocol.ValidID(id, protocol.Legacy) {
+		return "", false, "", ErrInvalidRequest
+	}
 	var result protocol.GetResponse
 	if err := c.request(ctx, http.MethodGet, "/api/secrets/"+id, nil, &result); err != nil {
 		return "", false, "", err
@@ -88,6 +97,9 @@ func (c *Client) GetSecretWithType(ctx context.Context, id string) (string, bool
 }
 
 func (c *Client) ConsumeV3(ctx context.Context, id string) (string, error) {
+	if !protocol.ValidID(id, protocol.V3) {
+		return "", ErrInvalidRequest
+	}
 	var result protocol.GetResponse
 	err := c.request(ctx, http.MethodPost, "/api/v3/secrets/"+id+"/consume", nil, &result)
 	return result.Ciphertext, err
@@ -102,7 +114,7 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte, 
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bytes.NewReader(body))
 	if err != nil {
-		return errors.New("invalid request")
+		return ErrInvalidRequest
 	}
 	if method == http.MethodPost {
 		req.Header.Set("Content-Type", "application/json")
@@ -121,14 +133,8 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte, 
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusCreated:
-	case http.StatusNotFound:
-		return ErrNotFound
-	case http.StatusTooManyRequests:
-		return ErrRateLimited
-	case http.StatusRequestEntityTooLarge:
-		return ErrRequestTooLarge
 	default:
-		return fmt.Errorf("%w: HTTP %d", ErrServerError, resp.StatusCode)
+		return responseError(resp)
 	}
 	// Allow enough space for base64 and response metadata.
 	const limit = protocol.MaxRequestBytes + 1024
@@ -137,4 +143,42 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte, 
 		return ErrInvalidResponse
 	}
 	return nil
+}
+
+// Only recognize a code with the expected HTTP status. Never forward server text.
+func responseError(resp *http.Response) error {
+	switch resp.StatusCode {
+	case http.StatusNotFound:
+		return ErrNotFound
+	case http.StatusTooManyRequests:
+		return ErrRateLimited
+	case http.StatusRequestEntityTooLarge:
+		return ErrRequestTooLarge
+	case http.StatusUnsupportedMediaType:
+		return ErrMediaType
+	case http.StatusServiceUnavailable, http.StatusBadRequest:
+		var detail struct{ Error struct{ Code string } }
+		const limit = 4096
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		if err == nil && len(raw) <= limit && json.Unmarshal(raw, &detail) == nil {
+			if resp.StatusCode == http.StatusServiceUnavailable {
+				switch detail.Error.Code {
+				case "writes_disabled":
+					return ErrWritesDisabled
+				case "storage_unavailable":
+					return ErrStorageUnavailable
+				}
+			} else {
+				switch detail.Error.Code {
+				case "invalid_expiry":
+					return ErrInvalidTTL
+				case "invalid_type":
+					return ErrInvalidType
+				case "invalid_request":
+					return ErrInvalidRequest
+				}
+			}
+		}
+	}
+	return fmt.Errorf("%w: HTTP %d", ErrServerError, resp.StatusCode)
 }

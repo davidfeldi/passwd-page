@@ -10,7 +10,7 @@ tools, run `passwd-mcp --list-tools` with the same environment as the host.
 | deliver_secret | PASSWD_MCP_WRITE_DIR and PASSWD_MCP_APPROVER | Input link and filename, then saved status and byte count |
 | share_file | PASSWD_MCP_READ_DIR and PASSWD_MCP_APPROVER | Local filename and complete output link |
 | share_secret | PASSWD_MCP_PLAINTEXT=true | Plaintext input and complete output link |
-| retrieve_secret | PASSWD_MCP_PLAINTEXT=true | Complete input link and plaintext text result |
+| retrieve_secret | PASSWD_MCP_PLAINTEXT=true | Complete v3 text link and decrypted text result |
 
 A complete link is sensitive. The host can retain inputs and results. Local
 delivery limits what this tool returns. It cannot isolate the file from another
@@ -40,7 +40,8 @@ stdio, and exit with status 0 only on approval. Failure, missing configuration
 or a one-minute timeout denies the transfer. Keep the executable outside both
 directories. No shell command is constructed from the arguments.
 
-Use `deliver_secret` for files, especially legacy links whose contents cannot be
-identified until after retrieval. Set `raw: true` to preserve ambiguous original
-legacy JSON. For historical servers opt into `legacy: true` when creating a share.
+Use `deliver_secret` for all files and legacy links. The plaintext tool refuses
+legacy links before retrieval because they can contain arbitrary bytes.
+Set `raw: true` to preserve ambiguous original legacy JSON. For historical servers opt into `legacy: true` when creating
+a share. Older clients can lose file data. Use an updated reader.
 If delivery fails after retrieval, the sender may need to issue another link.

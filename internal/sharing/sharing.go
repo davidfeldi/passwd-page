@@ -4,7 +4,6 @@ package sharing
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -59,9 +58,12 @@ type Descriptor struct {
 	origin string
 	id     string
 	key    []byte
-	File   bool
-	v3     bool
+	file   bool
+	format protocol.ShareFormat
 }
+
+// KnownText excludes legacy links, whose payload kind is unknown until consumed.
+func (d Descriptor) KnownText() bool { return d.format == protocol.V3 && !d.file }
 
 func ReadBounded(r io.Reader) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, protocol.MaxFileBytes+1))
@@ -72,20 +74,6 @@ func ReadBounded(r io.Reader) ([]byte, error) {
 		return nil, ErrTooLarge
 	}
 	return data, nil
-}
-
-func validID(id string, v3 bool) bool {
-	if v3 {
-		if !strings.HasPrefix(id, "v3_") || strings.ToLower(id) != id {
-			return false
-		}
-		id = strings.TrimPrefix(id, "v3_")
-	}
-	if len(id) != 32 {
-		return false
-	}
-	_, err := hex.DecodeString(id)
-	return err == nil
 }
 
 func Create(ctx context.Context, p Payload, opts Options) (Created, error) {
@@ -99,10 +87,10 @@ func Create(ctx context.Context, p Payload, opts Options) (Created, error) {
 		}
 	}
 	if !protocol.ValidTTL(opts.TTL) {
-		return Created{}, errors.New("invalid TTL")
+		return Created{}, client.ErrInvalidTTL
 	}
 	if !protocol.ValidType(p.Type) {
-		return Created{}, errors.New("invalid secret type")
+		return Created{}, client.ErrInvalidType
 	}
 	if len(p.Data) > protocol.MaxFileBytes {
 		return Created{}, ErrTooLarge
@@ -117,9 +105,10 @@ func Create(ctx context.Context, p Payload, opts Options) (Created, error) {
 	if err != nil {
 		return Created{}, err
 	}
-	v3 := opts.Version != "legacy"
+	format := protocol.Legacy
 	plain := p.Data
-	if v3 {
+	if opts.Version != "legacy" {
+		format = protocol.V3
 		plain, err = encodeV3(p)
 		if err != nil {
 			return Created{}, err
@@ -136,7 +125,7 @@ func Create(ctx context.Context, p Payload, opts Options) (Created, error) {
 	c := client.NewClient(base)
 	var id, expires string
 	fragment := crypto.KeyToBase64url(key)
-	if v3 {
+	if format == protocol.V3 {
 		id, expires, err = c.CreateV3(ctx, ciphertext, opts.TTL, !opts.Reusable)
 		fragment = "v3." + kind(p.File) + "." + fragment
 	} else {
@@ -145,7 +134,7 @@ func Create(ctx context.Context, p Payload, opts Options) (Created, error) {
 	if err != nil {
 		return Created{}, err
 	}
-	if _, err := time.Parse(time.RFC3339, expires); err != nil || !validID(id, v3) {
+	if _, err := time.Parse(time.RFC3339, expires); err != nil || !protocol.ValidID(id, format) {
 		return Created{}, client.ErrInvalidResponse
 	}
 	return Created{URL: base + "/s/" + strings.ToLower(id) + "#" + fragment, ExpiresAt: expires}, nil
@@ -172,21 +161,22 @@ func Inspect(raw string, policy OriginPolicy) (Descriptor, error) {
 		origin = base
 	}
 	id := strings.TrimPrefix(u.Path, "/s/")
-	d := Descriptor{origin: origin, id: strings.ToLower(id), v3: strings.HasPrefix(id, "v3_")}
+	d := Descriptor{origin: origin, id: strings.ToLower(id), format: protocol.Legacy}
 	fragment := u.Fragment
-	if d.v3 {
+	if strings.HasPrefix(id, protocol.V3Prefix) {
+		d.format = protocol.V3
 		switch {
 		case strings.HasPrefix(fragment, "v3.file."):
-			d.File = true
+			d.file = true
 		case strings.HasPrefix(fragment, "v3.text."):
 		default:
 			return Descriptor{}, ErrUnsupported
 		}
-		fragment = strings.TrimPrefix(fragment, "v3."+kind(d.File)+".")
+		fragment = strings.TrimPrefix(fragment, "v3."+kind(d.file)+".")
 	} else if strings.Contains(id, "_") {
 		return Descriptor{}, ErrUnsupported
 	}
-	if !validID(id, d.v3) || len(fragment) != 43 {
+	if !protocol.ValidID(id, d.format) || len(fragment) != 43 {
 		return Descriptor{}, ErrInvalidLink
 	}
 	d.key, err = crypto.Base64urlToKey(fragment)
@@ -203,7 +193,7 @@ func Consume(ctx context.Context, d Descriptor) (Payload, error) {
 	c := client.NewClient(d.origin)
 	var ciphertext, hint string
 	var err error
-	if d.v3 {
+	if d.format == protocol.V3 {
 		ciphertext, err = c.ConsumeV3(ctx, d.id)
 	} else {
 		ciphertext, _, hint, err = c.GetSecretWithType(ctx, d.id)
@@ -218,8 +208,8 @@ func Consume(ctx context.Context, d Descriptor) (Payload, error) {
 	if err != nil {
 		return Payload{}, errors.New("decryption failed (a one-time link may already have been used)")
 	}
-	if d.v3 {
-		return decodeV3(plain, d.File)
+	if d.format == protocol.V3 {
+		return decodeV3(plain, d.file)
 	}
 	return decodeLegacy(plain, hint), nil
 }

@@ -49,12 +49,13 @@ Encryption happens locally; the server never sees the key or plaintext.
 
 Options:
   -t, --ttl <dur>     Time to live: 5m, 15m, 1h, 24h, 7d, 30d (default: 24h)
-      --type <type>   Secret type: text, file, postgres_url, api_key, ssh_key,
+      --type <type>   Semantic hint: text, file, postgres_url, api_key, ssh_key,
                       env_file, jwt, oauth_token (default: text)
   -f, --file <path>   Read the secret from a file (max 1 MiB)
+      --binary        Read stdin as a file, even when valid UTF-8
   -b, --burn          Burn after reading — destroy on first view (default: on)
       --no-burn       Keep readable until it expires
-      --legacy        Create for older servers or recipients (default: v3)
+      --legacy        Create for older servers (older readers can lose file data)
   -s, --server <url>  Override the server URL (default: $PASSWD_SERVER)
   -h, --help          Show this help
 
@@ -73,7 +74,8 @@ Usage:
 Read the link from stdin to keep it out of command history and process listings.
 The decryption key is read from the URL fragment (after #) and never sent to
 the server. For non-text secrets a "# type: <type>" hint is printed to stderr,
-so plain redirection (passwd get ... > file) stays clean.
+so plain redirection (passwd get ... > file) stays clean. Files and legacy
+links require --output or redirection because legacy links can contain bytes.
 
 Options:
   -o, --output <path> Save bytes to a new, private file (- for stdout)
@@ -119,6 +121,7 @@ func runCreate(args []string) error {
 	var opts sharing.Options
 	var p sharing.Payload
 	var filePath string
+	var binary bool
 	var positional []string
 	// Accept options on either side of the positional secret.
 	for i := 0; i < len(args); i++ {
@@ -141,6 +144,8 @@ func runCreate(args []string) error {
 			case "--type":
 				p.Type = args[i]
 			}
+		case "--binary":
+			binary = true
 		case "--burn", "-b":
 			opts.Reusable = false
 		case "--no-burn":
@@ -155,6 +160,9 @@ func runCreate(args []string) error {
 		}
 	}
 
+	if binary && (len(positional) != 0 || filePath != "") {
+		return fmt.Errorf("--binary requires stdin")
+	}
 	var err error
 	switch {
 	case len(positional) > 0:
@@ -174,10 +182,13 @@ func runCreate(args []string) error {
 			return fmt.Errorf("pass a secret via stdin or --file")
 		}
 		p.Data, err = sharing.ReadBounded(os.Stdin)
-		p.File = p.Type == "file" || !utf8.Valid(p.Data)
+		p.File = binary || !utf8.Valid(p.Data)
 	}
 	if err != nil {
 		return err
+	}
+	if opts.Version == "legacy" {
+		fmt.Fprintln(os.Stderr, "warning: older clients can lose file data. Use an updated reader")
 	}
 	result, err := sharing.Create(context.Background(), p, opts)
 	if err != nil {
@@ -190,6 +201,12 @@ func runCreate(args []string) error {
 func terminal(file *os.File) bool {
 	info, err := file.Stat()
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+// Avoid spending an ambiguous link if stdout cannot be checked or is a terminal.
+func byteSink(file *os.File) bool {
+	info, err := file.Stat()
+	return err == nil && (info.Mode().IsRegular() || info.Mode()&(os.ModeNamedPipe|os.ModeSocket) != 0)
 }
 
 func runGet(args []string) error {
@@ -235,8 +252,8 @@ func runGet(args []string) error {
 	if err != nil {
 		return err
 	}
-	if desc.File && terminal(os.Stdout) && (output == "" || output == "-") {
-		return fmt.Errorf("use --output or redirect stdout to save a file")
+	if !desc.KnownText() && !byteSink(os.Stdout) && (output == "" || output == "-") {
+		return fmt.Errorf("use --output or redirect stdout for files and legacy links")
 	}
 
 	// Reserve the destination before consuming a one-time share. Never use
