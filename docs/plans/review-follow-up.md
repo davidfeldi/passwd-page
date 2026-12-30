@@ -100,3 +100,34 @@ upgrading the pinned packaging tool.
 
 Protected creation stays disabled pending independent security review. A
 functional review by agents does not provide that assurance.
+
+## Review of phases 5 and 6
+
+Baseline `75cea2c`. The second review covers the changes since `f7797a1`.
+Keep the protected writer disabled by default and preserve the existing
+legacy wire formats.
+
+- Browser work covers receipt filenames, uncertain cancellation outcomes
+  and reusable link guidance. Simulate a lost response after deletion.
+  Reopen a CLI receipt with a non-JSON filename.
+- Go client work checks approval program placement across configured roots,
+  isolates malformed optional grant fields from the created link, and
+  distinguishes invalid local input from server failures.
+- Server work validates versioned requests before touching SQLite, checks
+  expiry at execution time and strengthens durability of confirmed deletes.
+  Verify both retrieval modes, delayed access and concurrent cancellation.
+- Release work reconciles the identical squash on main, checks the Linux
+  archives in CI before tagging, then compares the exact draft's assets and
+  checksums with the verified local files before publishing by release ID.
+  Test missing, incomplete and mismatched assets using synthetic metadata.
+  Rehearse on Linux amd64 without publishing or accessing a live draft.
+
+### Revised mock
+
+```text
+Have a cancellation receipt?   [ Open receipt… ]  (any filename)
+Revocation unconfirmed
+The link may still work.       [ Save receipt ]   [ Revoke link ]
+Reusable link
+This link can be used again until it expires or is revoked.
+```
