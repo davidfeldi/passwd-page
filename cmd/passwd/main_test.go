@@ -55,7 +55,7 @@ func TestLegacyCommands(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		args := []string{"create", "--type", tc.Type}
+		args := []string{"create", "--legacy", "--type", tc.Type}
 		if tc.Type == "file" {
 			path := filepath.Join(dir, "sample")
 			if err = os.WriteFile(path, input, 0600); err != nil {
@@ -81,7 +81,7 @@ func TestLegacyCommands(t *testing.T) {
 	}
 
 	t.Setenv("PASSWD_SERVER", "https://unused.invalid")
-	out, err := invoke(t, bytes.Repeat([]byte{0x61}, protocol.MaxFileBytes), "create", "--server", srv.URL)
+	out, err := invoke(t, bytes.Repeat([]byte{0x61}, protocol.MaxFileBytes), "create", "--legacy", "--server", srv.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestLegacyCommands(t *testing.T) {
 	if _, err := invoke(t, append(out[:len(out):len(out)], 'x'), "get"); !errors.Is(err, sharing.ErrInvalidLink) {
 		t.Fatal("bad link accepted")
 	}
-	if _, err := invoke(t, make([]byte, protocol.MaxFileBytes+1), "create", "--server", srv.URL); !errors.Is(err, sharing.ErrTooLarge) {
+	if _, err := invoke(t, make([]byte, protocol.MaxFileBytes+1), "create", "--legacy", "--server", srv.URL); !errors.Is(err, sharing.ErrTooLarge) {
 		t.Fatal(err)
 	}
 	if calls.Load() != count {

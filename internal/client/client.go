@@ -53,12 +53,21 @@ func (c *Client) CreateSecret(ctx context.Context, ciphertext string, expiresIn 
 }
 
 func (c *Client) CreateSecretWithType(ctx context.Context, ciphertext string, expiresIn string, burnAfterRead bool, secretType string) (string, string, error) {
-	body, err := json.Marshal(protocol.CreateRequest{Ciphertext: ciphertext, ExpiresIn: expiresIn, BurnAfterRead: &burnAfterRead, Type: secretType})
+	return c.create(ctx, "/api/secrets", protocol.CreateRequest{Ciphertext: ciphertext, ExpiresIn: expiresIn, BurnAfterRead: &burnAfterRead, Type: secretType})
+}
+
+// CreateV3 sends no type hint. The receiver obtains it from the encrypted payload.
+func (c *Client) CreateV3(ctx context.Context, ciphertext, expiresIn string, burnAfterRead bool) (string, string, error) {
+	return c.create(ctx, "/api/v3/secrets", protocol.CreateRequest{Ciphertext: ciphertext, ExpiresIn: expiresIn, BurnAfterRead: &burnAfterRead})
+}
+
+func (c *Client) create(ctx context.Context, path string, input protocol.CreateRequest) (string, string, error) {
+	body, err := json.Marshal(input)
 	if err != nil {
 		return "", "", err
 	}
 	var result protocol.CreateResponse
-	err = c.request(ctx, http.MethodPost, "/api/secrets", body, &result)
+	err = c.request(ctx, http.MethodPost, path, body, &result)
 	return result.ID, result.ExpiresAt, err
 }
 
@@ -76,6 +85,12 @@ func (c *Client) GetSecretWithType(ctx context.Context, id string) (string, bool
 		result.Type = "text"
 	}
 	return result.Ciphertext, result.BurnAfterRead, result.Type, nil
+}
+
+func (c *Client) ConsumeV3(ctx context.Context, id string) (string, error) {
+	var result protocol.GetResponse
+	err := c.request(ctx, http.MethodPost, "/api/v3/secrets/"+id+"/consume", nil, &result)
+	return result.Ciphertext, err
 }
 
 func (c *Client) request(ctx context.Context, method, path string, body []byte, result any) error {

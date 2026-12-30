@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/davidfeldi/passwd-page/internal/sharing"
 )
@@ -52,6 +53,7 @@ Options:
   -f, --file <path>   Read the secret from a file (max 1 MiB)
   -b, --burn          Burn after reading — destroy on first view (default: on)
       --no-burn       Keep readable until it expires
+      --legacy        Create for older servers or recipients (default: v3)
   -s, --server <url>  Override the server URL (default: $PASSWD_SERVER)
   -h, --help          Show this help
 
@@ -142,6 +144,8 @@ func runCreate(args []string) error {
 			opts.Reusable = false
 		case "--no-burn":
 			opts.Reusable = true
+		case "--legacy":
+			opts.Version = "legacy"
 		default:
 			if strings.HasPrefix(arg, "-") {
 				return fmt.Errorf("unknown flag (run \"passwd create --help\")")
@@ -169,6 +173,7 @@ func runCreate(args []string) error {
 			return fmt.Errorf("pass a secret via stdin or --file")
 		}
 		p.Data, err = sharing.ReadBounded(os.Stdin)
+		p.File = p.Type == "file" || !utf8.Valid(p.Data)
 	}
 	if err != nil {
 		return err
