@@ -319,7 +319,9 @@
 				{#if legacy}
 					<p class="result-info">
 						Legacy links send the type hint to the server.
-						{#if mode === 'file'}Open this file in a browser for a compatible download.{/if}
+						{#if mode === 'file'}
+							<strong class="warning" role="alert">Older clients can lose file data. Use an updated reader.</strong>
+						{/if}
 					</p>
 				{/if}
 				<p class="result-info">
@@ -637,7 +639,6 @@
 		gap: 0.5rem;
 		cursor: pointer;
 		user-select: none;
-		white-space: nowrap;
 		font-size: 13px;
 		color: var(--ink-dim);
 	}
@@ -831,6 +832,11 @@
 	.result-info strong {
 		color: var(--ink);
 		font-weight: 600;
+	}
+
+	.result-info .warning {
+		display: block;
+		color: var(--warning);
 	}
 
 	.btn-reset {

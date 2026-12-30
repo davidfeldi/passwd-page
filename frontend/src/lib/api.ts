@@ -39,15 +39,25 @@ export const IDs = {
 };
 const routes = { legacy: '/api/secrets', v3: '/api/v3/secrets', v3p: '/api/v3p/secrets' };
 
+const knownErrorCodes = new Set([
+	'writes_disabled', 'storage_unavailable', 'rate_limited', 'not_found',
+	'body_too_large', 'ciphertext_too_large', 'internal_error', 'invalid_request',
+	'invalid_expiry', 'invalid_type', 'method_not_allowed', 'unsupported_media_type'
+]);
+
 export class ApiError extends Error {
-	constructor(readonly status: number) {
+	constructor(readonly status: number, readonly code?: string) {
 		super('Share request failed');
 	}
 }
 
 async function request(path: string, options: RequestInit) {
 	const res = await fetch(path, { ...options, cache: 'no-store', redirect: 'error' });
-	if (!res.ok) throw new ApiError(res.status);
+	if (!res.ok) {
+		const body = await res.json().catch(() => null);
+		const code = body?.error?.code;
+		throw new ApiError(res.status, knownErrorCodes.has(code) ? code : undefined);
+	}
 	return res.json();
 }
 

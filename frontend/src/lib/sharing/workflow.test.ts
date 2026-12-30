@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { consume, createShare, inspectLink, parsePayload } from './index';
+import { EXPIRIES, TYPES } from '../api';
+import { consume, createErrorMessage, createShare, inspectLink, inspectURL, parsePayload } from './index';
+import policy from '../../../../testdata/sharing/policy.json';
 import fixtures from '../../../../testdata/sharing/v3.json';
 import invalid from '../../../../testdata/sharing/v3-invalid.json';
 
@@ -18,6 +20,38 @@ async function inspectOrdinary(id: string, fragment: string) {
 }
 
 describe('browser sharing workflow', () => {
+	it('offers the same expiries and type hints as the server', () => {
+		expect(Object.keys(EXPIRIES)).toEqual(policy.ttls);
+		expect(Object.keys(TYPES)).toEqual(policy.types);
+	});
+
+	it.each([
+		['writes_disabled', 'New links are paused on this server.'],
+		['storage_unavailable', 'Storage is temporarily unavailable. Try again later.'],
+		['other', 'This server is temporarily unavailable. Try again later.'],
+		['', 'This server is temporarily unavailable. Try again later.']
+	])('reports 503 errors locally without retry or fallback (%s)', async (code, message) => {
+		const body = code ? JSON.stringify({ error: { code, message: 'never render this' } }) : 'bad gateway';
+		const server = vi.fn().mockResolvedValue(new Response(body, { status: 503 }));
+		vi.stubGlobal('fetch', server);
+		const result = await createShare({ kind: 'text', text: 'sample', type: 'text' }, options).catch(createErrorMessage);
+		expect(result).toBe(message);
+		expect(server).toHaveBeenCalledTimes(1);
+	});
+
+	it('rejects queries, even empty ones, before retrieval', async () => {
+		const server = vi.fn();
+		vi.stubGlobal('fetch', server);
+		for (const [identifier, fragment] of [[id, 'v3.text.' + key], [legacyID, key]]) {
+			const url = (query: string) => new URL('https://example.test/s/' + identifier + query + '#' + fragment);
+			expect((await inspectURL(url(''))).id).toBe(identifier);
+			for (const query of ['?', '?tracking=1']) {
+				await expect(inspectURL(url(query))).rejects.toMatchObject({ code: 'invalid-link' });
+			}
+		}
+		expect(server).not.toHaveBeenCalled();
+	});
+
 	it('keeps the key, text and hint out of HTTP and uses one explicit POST', async () => {
 		let ciphertext = '';
 		const server = vi.fn(async (path: string, init: RequestInit) => {
