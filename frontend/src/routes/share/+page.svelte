@@ -1,20 +1,21 @@
 <script lang="ts">
-	import { generateKey, encrypt, keyToBase64url } from '$lib/crypto';
-	import { bytesToBase64, formatBytes, MAX_FILE_BYTES } from '$lib/sharing/files';
-	import { createSecret, SECRET_TYPES, type SecretType } from '$lib/api';
+	import { EXPIRIES, TYPES, type SecretType } from '$lib/api';
+	import { createShare, createErrorMessage } from '$lib/sharing';
+	import { formatBytes, MAX_FILE_BYTES } from '$lib/sharing/files';
 	import QRCode from 'qrcode';
 
 	type Mode = 'text' | 'file';
 
 	// Types the user can pick when sending text. The `file` value is
 	// auto-applied whenever the File tab is active, so it's excluded here.
-	const TEXT_TYPES: SecretType[] = SECRET_TYPES.filter((t) => t !== 'file') as SecretType[];
+	const TEXT_TYPES: SecretType[] = Object.keys(TYPES).filter((t) => t !== 'file') as SecretType[];
 
 	let mode: Mode = $state('text');
 	let secret = $state('');
 	let selectedFile: File | null = $state(null);
 	let dragActive = $state(false);
-	let expiresIn = $state('24h');
+	let expiresIn = $state<keyof typeof EXPIRIES>('24h');
+	let legacy = $state(false);
 	let burnAfterRead = $state(true);
 	let secretType: SecretType = $state('text');
 	let loading = $state(false);
@@ -23,10 +24,6 @@
 	let resultExpiresAt = $state('');
 	let copied = $state(false);
 	let qrSvg = $state('');
-
-	// When File tab is active the type must be "file"; revert to "text"
-	// whenever the user switches back (unless they picked something else).
-	const effectiveType: SecretType = $derived(mode === 'file' ? 'file' : secretType);
 
 	const burnLabel = $derived(burnAfterRead ? 'once' : 'until expiry');
 
@@ -77,38 +74,14 @@
 		loading = true;
 		errorMsg = '';
 		try {
-			let plaintext: string;
-
-			if (mode === 'file') {
-				if (!selectedFile) throw new Error('No file selected');
-				// Defense-in-depth: re-check size before reading.
-				if (selectedFile.size > MAX_FILE_BYTES) {
-					throw new Error('File too large (max 1 MiB)');
-				}
-				const buf = await selectedFile.arrayBuffer();
-				const b64 = bytesToBase64(buf);
-				plaintext = JSON.stringify({
-					kind: 'file',
-					name: selectedFile.name,
-					mime: selectedFile.type || 'application/octet-stream',
-					size: selectedFile.size,
-					data: b64
-				});
-			} else {
-				plaintext = secret;
-			}
-
-			const key = await generateKey();
-			const ciphertext = await encrypt(plaintext, key);
-			const { id, expiresAt } = await createSecret(
-				ciphertext,
-				expiresIn,
-				burnAfterRead,
-				effectiveType
+			const result = await createShare(
+				mode === 'file' && selectedFile
+					? { kind: 'file', file: selectedFile }
+					: { kind: 'text', text: secret, type: secretType },
+				{ version: legacy || mode === 'file' ? 'legacy' : 'v3', expiresIn, burnAfterRead }
 			);
-			const keyB64 = await keyToBase64url(key);
-			resultUrl = `${window.location.origin}/s/${id}#${keyB64}`;
-			resultExpiresAt = expiresAt;
+			resultUrl = window.location.origin + result.path;
+			resultExpiresAt = result.expiresAt;
 			secret = '';
 			selectedFile = null;
 			try {
@@ -121,8 +94,8 @@
 			} catch {
 				qrSvg = '';
 			}
-		} catch (e: any) {
-			errorMsg = e?.message || 'Something went wrong. Please try again.';
+		} catch (error) {
+			errorMsg = createErrorMessage(error);
 		} finally {
 			loading = false;
 		}
@@ -132,6 +105,7 @@
 		secret = '';
 		selectedFile = null;
 		resultUrl = '';
+		legacy = false;
 		resultExpiresAt = '';
 		errorMsg = '';
 		copied = false;
@@ -245,12 +219,9 @@
 					<div class="control-group">
 						<label for="expiry-select">Expires in</label>
 						<select id="expiry-select" bind:value={expiresIn} disabled={loading}>
-							<option value="5m">5 minutes</option>
-							<option value="15m">15 minutes</option>
-							<option value="1h">1 hour</option>
-							<option value="24h">24 hours</option>
-							<option value="7d">7 days</option>
-							<option value="30d">30 days</option>
+							{#each Object.entries(EXPIRIES) as [value, label]}
+								<option {value}>{label}</option>
+							{/each}
 						</select>
 					</div>
 
@@ -279,6 +250,15 @@
 					</div>
 				</div>
 
+				{#if mode === 'text'}
+					<label class="toggle-label">
+						<input type="checkbox" bind:checked={legacy} disabled={loading} />
+						Create a legacy link for older clients
+					</label>
+					{#if legacy}
+						<p class="result-info">Legacy links send the type hint to the server.</p>
+					{/if}
+				{/if}
 				<p class="result-info">Anyone with the full link can retrieve this secret {burnLabel}.</p>
 
 				{#if errorMsg}

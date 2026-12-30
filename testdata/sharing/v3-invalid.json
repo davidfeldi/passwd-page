@@ -1,0 +1,7 @@
+[
+  { "kind": "future", "type": "text", "text": "unsupported" },
+  { "kind": "text", "type": "unknown", "text": "unsupported" },
+  { "kind": "text", "type": "text" },
+  { "kind": "file", "type": "file", "name": "size.bin", "mime": "application/octet-stream", "size": 2, "data": "AA==" },
+  { "kind": "file", "type": "file", "name": "encoding.bin", "mime": "application/octet-stream", "size": 3, "data": "!!!!" }
+]
