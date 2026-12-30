@@ -21,7 +21,8 @@ func TestRestrictedFiles(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX test approval helper")
 	}
-	dir := t.TempDir()
+	dir := privateDir(t)
+	t.Setenv(receiptDir, "")
 	t.Setenv("PASSWD_MCP_READ_DIR", dir)
 	t.Setenv("PASSWD_MCP_WRITE_DIR", dir)
 	t.Setenv("PASSWD_MCP_APPROVER", "/usr/bin/true")
@@ -47,23 +48,24 @@ func TestRestrictedFiles(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"input", "link", "../bad", "/outside", "foo/bar", "."} {
-		if _, err := approvedOutput(ctx, name); err == nil {
+		if _, err := approvedOutput(ctx, "deliver_secret", name); err == nil {
 			t.Fatal("unsafe destination accepted")
 		}
 	}
 	t.Setenv("PASSWD_MCP_APPROVER", "/usr/bin/false")
-	if _, err := approvedOutput(ctx, "file"); err == nil {
+	if _, err := approvedOutput(ctx, "deliver_secret", "file"); err == nil {
 		t.Fatal("unapproved transfer")
 	}
 }
 
 func TestCapabilities(t *testing.T) {
+	t.Setenv(receiptDir, "")
 	t.Setenv("PASSWD_MCP_READ_DIR", "")
 	t.Setenv("PASSWD_MCP_PLAINTEXT", "")
 	if len(tools()) != 1 || tools()[0].Name != "deliver_secret" {
 		t.Fatal("unexpected default tools")
 	}
-	for _, name := range []string{"share_secret", "retrieve_secret", "share_file"} {
+	for _, name := range []string{"share_secret", "retrieve_secret", "share_file", "revoke_secret"} {
 		if handleToolCall(json.RawMessage(`{"name":"`+name+`"}`)).Error == nil {
 			t.Fatal("disabled operation reachable")
 		}
@@ -93,5 +95,66 @@ func TestLegacyTextToolRefusesBeforeRetrieval(t *testing.T) {
 	paused := share(arguments{Secret: "test"}, false).Result.(toolResult)
 	if !paused.IsError || !strings.Contains(paused.Content[0].Text, "paused") || strings.Contains(paused.Content[0].Text, "private marker") {
 		t.Error("expected sanitized pause error")
+	}
+}
+
+func privateDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestReceiptDirectoryIsolation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permissions")
+	}
+	ctx := context.Background()
+	dir := privateDir(t)
+	files := privateDir(t)
+	t.Setenv(receiptDir, dir)
+	t.Setenv(readDir, files)
+	t.Setenv(writeDir, "")
+	t.Setenv("PASSWD_MCP_APPROVER", "/usr/bin/true")
+	for _, name := range []string{"", " ", ".", "..", "trailing.", " ../foo", "/tmp/x", "..\\x", "foo:bar", "a\tb", "a\x00b"} {
+		if _, err := approvedPath(ctx, "save_receipt", name); err == nil {
+			t.Error("accepted unsafe filename")
+		}
+	}
+	path := filepath.Join(dir, "receipt")
+	if err := os.WriteFile(path, []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(path, filepath.Join(files, "other")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := approvedInput(ctx, "other"); err == nil {
+		t.Error("exported a hard link to receipt")
+	}
+	nested := filepath.Join(dir, "nested")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{dir, nested, alias} {
+		t.Setenv(readDir, bad)
+		if _, err := approvedPath(ctx, "revoke_secret", "receipt"); err == nil {
+			t.Error("accepted overlapping roots")
+		}
+		if _, err := approvedInput(ctx, "receipt"); err == nil {
+			t.Error("exported grant")
+		}
+	}
+	t.Setenv(readDir, files)
+	if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := approvedPath(ctx, "save_receipt", "private.json"); err == nil {
+		t.Error("accepted public receipt directory")
 	}
 }

@@ -83,20 +83,29 @@ func tools() []tool {
 	prop := func(description string) property { return property{Type: "string", Description: description} }
 	url := prop("Complete share link including fragment. The host can retain this input.")
 	path := prop("Single filename in the directory authorized by the operator.")
+	receipts := os.Getenv(receiptDir) != ""
+	receipt := prop("Single cancellation receipt filename in the dedicated private directory. Requires separate local approval. Older servers may return a link without a receipt.")
 	schema := func(field string, input property, hint string) toolSchema {
-		return toolSchema{Type: "object", Required: []string{field}, Properties: map[string]property{
+		s := toolSchema{Type: "object", Required: []string{field}, Properties: map[string]property{
 			field:             input,
 			"ttl":             {Type: "string", Description: "Expiration", Default: protocol.DefaultTTL, Enum: protocol.TTLs},
 			"type":            {Type: "string", Description: "Semantic hint", Default: hint, Enum: protocol.Types},
 			"burn_after_read": {Type: "boolean", Description: "Remove on first retrieval", Default: true},
 			"legacy":          {Type: "boolean", Description: "Create for an older server. Older clients can lose file data. Use an updated reader.", Default: false},
 		}}
+		if receipts {
+			s.Properties["receipt"] = receipt
+		}
+		return s
 	}
 	list := []tool{
 		{Name: "deliver_secret", Description: "Save to an approved private local file. Returns a receipt. Requires PASSWD_MCP_WRITE_DIR and PASSWD_MCP_APPROVER.",
 			InputSchema: toolSchema{Type: "object", Required: []string{"url", "path"}, Properties: map[string]property{"url": url, "path": path, "raw": {Type: "boolean", Description: "Keep the original legacy payload bytes"}}}},
 	}
-	if os.Getenv("PASSWD_MCP_READ_DIR") != "" {
+	if receipts {
+		list = append(list, tool{Name: "revoke_secret", Description: "Cancel future reads using a locally approved receipt. Existing copies cannot be recalled.", InputSchema: toolSchema{Type: "object", Required: []string{"receipt"}, Properties: map[string]property{"receipt": receipt}}})
+	}
+	if os.Getenv(readDir) != "" {
 		list = append(list, tool{Name: "share_file", Description: "Share an approved file up to 1 MiB. Returns the complete link to the host.", InputSchema: schema("path", path, "file")})
 	}
 	if os.Getenv("PASSWD_MCP_PLAINTEXT") == "true" {
@@ -129,6 +138,7 @@ Flags:
 Environment:
   PASSWD_MCP_WRITE_DIR   Absolute private output directory
   PASSWD_MCP_READ_DIR    Optional approved input directory for share_file
+  PASSWD_MCP_RECEIPT_DIR Optional private directory for cancellation receipts
   PASSWD_MCP_APPROVER    Absolute path to a host approval executable
   PASSWD_MCP_PLAINTEXT   Set true to expose share_secret and retrieve_secret
   PASSWD_SERVER   Server URL (default: https://passwd.page)

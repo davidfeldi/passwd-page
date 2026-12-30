@@ -59,22 +59,23 @@ func (c *Client) CreateSecret(ctx context.Context, ciphertext string, expiresIn 
 }
 
 func (c *Client) CreateSecretWithType(ctx context.Context, ciphertext string, expiresIn string, burnAfterRead bool, secretType string) (string, string, error) {
-	return c.create(ctx, "/api/secrets", protocol.CreateRequest{Ciphertext: ciphertext, ExpiresIn: expiresIn, BurnAfterRead: &burnAfterRead, Type: secretType})
+	result, err := c.create(ctx, "/api/secrets", protocol.CreateRequest{Ciphertext: ciphertext, ExpiresIn: expiresIn, BurnAfterRead: &burnAfterRead, Type: secretType})
+	return result.ID, result.ExpiresAt, err
 }
 
 // CreateV3 sends no type hint. The receiver obtains it from the encrypted payload.
-func (c *Client) CreateV3(ctx context.Context, ciphertext, expiresIn string, burnAfterRead bool) (string, string, error) {
+func (c *Client) CreateV3(ctx context.Context, ciphertext, expiresIn string, burnAfterRead bool) (protocol.CreateResponse, error) {
 	return c.create(ctx, "/api/v3/secrets", protocol.CreateRequest{Ciphertext: ciphertext, ExpiresIn: expiresIn, BurnAfterRead: &burnAfterRead})
 }
 
-func (c *Client) create(ctx context.Context, path string, input protocol.CreateRequest) (string, string, error) {
+func (c *Client) create(ctx context.Context, path string, input protocol.CreateRequest) (protocol.CreateResponse, error) {
 	body, err := json.Marshal(input)
 	if err != nil {
-		return "", "", err
+		return protocol.CreateResponse{}, err
 	}
 	var result protocol.CreateResponse
-	err = c.request(ctx, http.MethodPost, path, body, &result)
-	return result.ID, result.ExpiresAt, err
+	err = c.request(ctx, http.MethodPost, path, body, "", &result)
+	return result, err
 }
 
 func (c *Client) GetSecret(ctx context.Context, id string) (string, bool, error) {
@@ -87,7 +88,7 @@ func (c *Client) GetSecretWithType(ctx context.Context, id string) (string, bool
 		return "", false, "", ErrInvalidRequest
 	}
 	var result protocol.GetResponse
-	if err := c.request(ctx, http.MethodGet, "/api/secrets/"+id, nil, &result); err != nil {
+	if err := c.request(ctx, http.MethodGet, "/api/secrets/"+id, nil, "", &result); err != nil {
 		return "", false, "", err
 	}
 	if !protocol.ValidType(result.Type) {
@@ -101,11 +102,27 @@ func (c *Client) ConsumeV3(ctx context.Context, id string) (string, error) {
 		return "", ErrInvalidRequest
 	}
 	var result protocol.GetResponse
-	err := c.request(ctx, http.MethodPost, "/api/v3/secrets/"+id+"/consume", nil, &result)
+	err := c.request(ctx, http.MethodPost, "/api/v3/secrets/"+id+"/consume", nil, "", &result)
 	return result.Ciphertext, err
 }
 
-func (c *Client) request(ctx context.Context, method, path string, body []byte, result any) error {
+func (c *Client) Revoke(ctx context.Context, id, token string) error {
+	var version string
+	switch {
+	case protocol.ValidID(id, protocol.V3):
+		version = "v3"
+	case protocol.ValidID(id, protocol.Protected):
+		version = "v3p"
+	default:
+		return ErrInvalidRequest
+	}
+	if !protocol.ValidRevokeToken(token) {
+		return ErrInvalidRequest
+	}
+	return c.request(ctx, http.MethodPost, "/api/"+version+"/secrets/"+id+"/revoke", nil, token, nil)
+}
+
+func (c *Client) request(ctx context.Context, method, path string, body []byte, token string, result any) error {
 	if c.baseURL == "" {
 		return ErrInvalidOrigin
 	}
@@ -116,7 +133,9 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte, 
 	if err != nil {
 		return ErrInvalidRequest
 	}
-	if method == http.MethodPost {
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	} else if method == http.MethodPost {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("User-Agent", userAgent)
@@ -132,7 +151,15 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte, 
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
+	case http.StatusNoContent:
+		if token != "" {
+			return nil
+		}
+		return ErrInvalidResponse
 	case http.StatusOK, http.StatusCreated:
+		if token != "" {
+			return ErrInvalidResponse
+		}
 	default:
 		return responseError(resp)
 	}

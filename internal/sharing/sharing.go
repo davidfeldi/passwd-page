@@ -44,6 +44,7 @@ type Options struct {
 type Created struct {
 	URL       string
 	ExpiresAt string
+	receipt   receipt // Local only, omitted from JSON and the recipient link.
 }
 
 type OriginPolicy struct {
@@ -123,21 +124,25 @@ func Create(ctx context.Context, p Payload, opts Options) (Created, error) {
 		return Created{}, err
 	}
 	c := client.NewClient(base)
-	var id, expires string
+	var response protocol.CreateResponse
 	fragment := crypto.KeyToBase64url(key)
 	if format == protocol.V3 {
-		id, expires, err = c.CreateV3(ctx, ciphertext, opts.TTL, !opts.Reusable)
+		response, err = c.CreateV3(ctx, ciphertext, opts.TTL, !opts.Reusable)
 		fragment = "v3." + kind(p.File) + "." + fragment
 	} else {
-		id, expires, err = c.CreateSecretWithType(ctx, ciphertext, opts.TTL, !opts.Reusable, p.Type)
+		response.ID, response.ExpiresAt, err = c.CreateSecretWithType(ctx, ciphertext, opts.TTL, !opts.Reusable, p.Type)
 	}
 	if err != nil {
 		return Created{}, err
 	}
-	if _, err := time.Parse(time.RFC3339, expires); err != nil || !protocol.ValidID(id, format) {
+	if _, err := time.Parse(time.RFC3339, response.ExpiresAt); err != nil || !protocol.ValidID(response.ID, format) {
 		return Created{}, client.ErrInvalidResponse
 	}
-	return Created{URL: base + "/s/" + strings.ToLower(id) + "#" + fragment, ExpiresAt: expires}, nil
+	created := Created{URL: base + "/s/" + strings.ToLower(response.ID) + "#" + fragment, ExpiresAt: response.ExpiresAt}
+	if format == protocol.V3 && protocol.ValidRevokeToken(response.RevokeToken) {
+		created.receipt = receipt{Version: 1, Origin: base, ID: response.ID, Token: response.RevokeToken}
+	}
+	return created, nil
 }
 
 func Inspect(raw string, policy OriginPolicy) (Descriptor, error) {

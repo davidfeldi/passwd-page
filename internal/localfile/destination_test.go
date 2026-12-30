@@ -48,3 +48,27 @@ func TestCleanup(t *testing.T) {
 		})
 	}
 }
+
+func TestHardLinkDuringReservation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "receipt")
+	d, err := Reserve(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Cleanup()
+	other := filepath.Join(dir, "alias")
+	if err := os.Link(path, other); err != nil {
+		t.Fatal(err)
+	}
+	if d.Save([]byte("private")) == nil {
+		t.Error("wrote through a second name")
+	}
+	if f, err := OpenRegular(other); err == nil {
+		f.Close()
+		t.Error("read through a second name")
+	}
+	if info, err := os.Stat(other); err != nil || info.Size() != 0 {
+		t.Fatal("private data written through alias")
+	}
+}
