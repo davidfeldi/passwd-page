@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"fmt"
@@ -23,7 +24,8 @@ const (
 			expires_at      DATETIME NOT NULL,
 			created_at      DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
 			views           INTEGER NOT NULL DEFAULT 0,
-			type            TEXT
+			type            TEXT,
+			revoke_digest   BLOB
 		);
 		CREATE INDEX IF NOT EXISTS idx_secrets_expires_at ON secrets(expires_at);
 		CREATE TABLE IF NOT EXISTS counters (
@@ -35,12 +37,9 @@ const (
 		INSERT OR IGNORE INTO counters (key, value) VALUES ('total_expired', 0);
 	`
 
-	// addTypeColumnSQL adds the `type` column to existing databases. It is
-	// idempotent: we ignore "duplicate column name" errors when the column
-	// already exists (e.g. on freshly created tables via createTableSQL).
-	addTypeColumnSQL = `ALTER TABLE secrets ADD COLUMN type TEXT`
+	insertSQL = `INSERT INTO secrets (id, ciphertext, burn_after_read, expires_at, created_at, type, revoke_digest) VALUES (?, ?, ?, ?, ?, ?, ?)`
 
-	insertSQL = `INSERT INTO secrets (id, ciphertext, burn_after_read, expires_at, created_at, type) VALUES (?, ?, ?, ?, ?, ?)`
+	revokeSQL = `DELETE FROM secrets WHERE id = ? AND revoke_digest = ? AND expires_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
 
 	getBurnSQL = `DELETE FROM secrets WHERE id = ? AND burn_after_read = 1 AND expires_at > ? RETURNING id, ciphertext, burn_after_read, expires_at, created_at, views, COALESCE(type, '')`
 
@@ -89,12 +88,16 @@ func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 		return nil, fmt.Errorf("create table: %w", err)
 	}
 
-	// Idempotent migration: add the `type` column to pre-existing databases.
-	// SQLite raises "duplicate column name" when the column already exists —
-	// safe to ignore so this runs on every startup.
-	if _, err := db.Exec(addTypeColumnSQL); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
-		db.Close()
-		return nil, fmt.Errorf("add type column: %w", err)
+	// Keep old rows readable and without revocation grants. SQLite lacks
+	// ADD COLUMN IF NOT EXISTS, so ignore only the duplicate column error.
+	for _, migration := range []string{
+		"ALTER TABLE secrets ADD COLUMN type TEXT",
+		"ALTER TABLE secrets ADD COLUMN revoke_digest BLOB",
+	} {
+		if _, err := db.Exec(migration); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+			db.Close()
+			return nil, fmt.Errorf("migrate secrets: %w", err)
+		}
 	}
 
 	s := &SQLiteStore{db: db, path: dbPath}
@@ -157,7 +160,11 @@ func (s *SQLiteStore) Create(ctx context.Context, params CreateParams) (string, 
 		secretType = "text"
 	}
 
-	_, err = s.stmtInsert.ExecContext(ctx, id, params.Ciphertext, params.BurnAfterRead, expiresAt, now, secretType)
+	var digest []byte
+	if params.Format != Legacy && params.RevokeDigest != nil {
+		digest = params.RevokeDigest[:]
+	}
+	_, err = s.stmtInsert.ExecContext(ctx, id, params.Ciphertext, params.BurnAfterRead, expiresAt, now, secretType, digest)
 	if err != nil {
 		return "", fmt.Errorf("insert secret: %w", err)
 	}
@@ -221,6 +228,17 @@ func (s *SQLiteStore) Get(ctx context.Context, id string) (*Secret, error) {
 	}
 
 	return sec, nil
+}
+
+// Revoke competes with the one-time DELETE ... RETURNING in Get. The ID
+// includes the validated format prefix. No ciphertext is read or returned.
+func (s *SQLiteStore) Revoke(ctx context.Context, id string, digest [sha256.Size]byte) (bool, error) {
+	result, err := s.db.ExecContext(ctx, revokeSQL, id, digest[:])
+	if err != nil {
+		return false, fmt.Errorf("revoke secret: %w", err)
+	}
+	count, err := result.RowsAffected()
+	return count == 1, err
 }
 
 // Delete removes a secret by ID. No error if it doesn't exist.

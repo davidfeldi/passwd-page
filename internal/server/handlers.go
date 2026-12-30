@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -149,21 +151,34 @@ func saveShare(w http.ResponseWriter, r *http.Request, store storage.Store, req 
 
 	expiresAt := time.Now().Add(duration)
 
-	id, err := store.Create(r.Context(), storage.CreateParams{
+	params := storage.CreateParams{
 		Format:        format,
 		Ciphertext:    decoded,
 		BurnAfterRead: *req.BurnAfterRead,
 		ExpiresAt:     expiresAt,
 		Type:          secretType,
-	})
+	}
+	var token string
+	if format != storage.Legacy {
+		var raw [protocol.RevokeTokenBytes]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to create secret")
+			return
+		}
+		token = base64.RawURLEncoding.EncodeToString(raw[:])
+		digest := sha256.Sum256([]byte(token))
+		params.RevokeDigest = &digest
+	}
+	id, err := store.Create(r.Context(), params)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to create secret")
 		return
 	}
 
 	writeJSON(w, http.StatusCreated, protocol.CreateResponse{
-		ID:        id,
-		ExpiresAt: expiresAt.UTC().Format(time.RFC3339),
+		ID:          id,
+		RevokeToken: token,
+		ExpiresAt:   expiresAt.UTC().Format(time.RFC3339),
 	})
 }
 

@@ -2,7 +2,7 @@
 
 ## Sensitive responses
 
-The server applies security headers around the full router. API responses, share pages and metrics carry `Cache-Control: no-store`, including validation failures and throttled requests. A generated `X-Request-ID` is returned on handled requests. Application request logs include that ID, the registered route template, status and duration. They omit request and response bodies, raw paths, queries, forwarded headers and client addresses. Configure the same omissions in any upstream access log or tracing system.
+The server applies security headers around the full router. API responses, share pages and metrics carry `Cache-Control: no-store`, including validation failures and throttled requests. A generated `X-Request-ID` is returned on handled requests. Application request logs include that ID, the registered route template, status and duration. They omit request and response bodies, raw paths, queries, Authorization headers, forwarded headers and client addresses. Creation responses and cancellation headers contain private bearer tokens. Configure the same omissions in any upstream access log or tracing system.
 
 The server sets HSTS, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and disables DNS prefetch, camera, microphone and geolocation. The content security policy is maintained in `internal/server/csp.go`. The browser app uses the same origin as its API. No CORS permission is granted.
 
@@ -18,6 +18,6 @@ The server walks the `X-Forwarded-For` list from right to left and stops at the 
 
 ## Budgets and metrics
 
-The server tracks independent rolling one-minute windows per address for 10 creates and 60 retrievals across protocol versions. Throttling returns HTTP 429, a structured `rate_limited` error and `Retry-After` in seconds. The `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` headers describe the relevant budget. Inactive entries are reclaimed on subsequent traffic. Restarting the process resets these in-memory limits. Static content and liveness checks do not consume either budget.
+The server tracks independent rolling one-minute windows per address for 10 creates, 60 retrievals and 10 cancellation attempts across protocol versions. Throttling returns HTTP 429, a structured `rate_limited` error and `Retry-After` in seconds. The `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` headers describe the relevant budget. Inactive entries are reclaimed on subsequent traffic. Restarting the process resets these in-memory limits. Static content and liveness checks do not consume these budgets.
 
 `GET /metrics` returns 404 unless `METRICS_TOKEN` is configured. Provide it over HTTPS in `Authorization: Bearer <token>`. Query tokens are ignored. If migrating from query authentication, rotate the token and update the collector. Keep this endpoint behind trusted ingress as well.
