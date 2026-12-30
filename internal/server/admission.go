@@ -48,7 +48,7 @@ func readyCheck(store storage.Store) http.Handler {
 	})
 }
 
-// Share a fixed one-minute budget across both creation routes. This adds
+// Share a fixed one-minute budget across all creation routes. This adds
 // constant memory regardless of the number of source addresses.
 type uploadBudget struct {
 	mu          sync.Mutex

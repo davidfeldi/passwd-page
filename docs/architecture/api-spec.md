@@ -22,11 +22,22 @@ A successful request returns 201 with a random identifier and an absolute UTC ex
 {"id":"v3_0123456789abcdef0123456789abcdef","expiresAt":"2026-12-31T18:30:00Z"}
 ```
 
-An operator can set `PASSWD_DISABLE_V3_WRITES=true` and restart to pause v3 creation while leaving existing links readable. A client must never automatically retry as a legacy share.
+## Creation capabilities and protected sharing
+
+`GET /api/capabilities` reports `{"protectedCreation":false}` by default. It reads no secret and reports the startup configuration independently of storage readiness and rate limits. When discovery is unavailable, clients must leave the protected option disabled. An explicit protected choice must never fall back to an ordinary or legacy share.
+
+| Profile | Create | Consume | ID |
+| --- | --- | --- | --- |
+| Ordinary | `POST /api/v3/secrets` | `POST /api/v3/secrets/{id}/consume` | `v3_[0-9a-f]{32}` |
+| Protected browser | `POST /api/v3p/secrets` | `POST /api/v3p/secrets/{id}/consume` | `v3p_[0-9a-f]{32}` |
+
+Protected sharing uses the same JSON fields, TTLs and byte limits. The [protected browser profile](./protected-sharing.md) defines the encrypted content. Neither the private link material nor the separate passphrase is submitted to the API. The prefix is visible to the server.
+
+The protected writer requires `PASSWD_PROTECTED_CREATION=true` and v3 writing enabled. Keep it disabled pending independent review. Setting `PASSWD_DISABLE_V3_WRITES=true` overrides this opt-in and pauses both v3 writers. Restart after configuration changes. Disabled writers return 503 with `writes_disabled` when the request otherwise passes admission. Readers remain available for both profiles and the legacy API is unaffected by either switch.
 
 ## Explicit retrieval
 
-After validating the link, client capabilities and local destination, ask for an explicit action. Send `POST /api/v3/secrets/{id}/consume` with an empty body. The ID must match `v3_[0-9a-f]{32}`. Legacy IDs and unsupported profiles are rejected before storage access. A successful response has status 200.
+After validating the link, client capabilities and local destination, ask for an explicit action. Send the corresponding consume request above with an empty body and no transfer encoding. A legacy ID or an ID with the wrong profile is rejected before storage access. A successful response has status 200.
 
 ```json
 {"ciphertext":"<unpadded base64url>","burnAfterRead":true}

@@ -1,6 +1,6 @@
 # Self-Hosting passwd.page
 
-Two supported paths: Docker Compose (fastest) or bare-metal systemd.
+Use Docker Compose or a bare-metal systemd service. Run a single server with persistent local SQLite storage. Only expose the application over HTTPS outside local development.
 
 ---
 
@@ -19,14 +19,16 @@ cd passwd-page
 docker compose up -d
 ```
 
-Verify:
+Check write readiness before sharing.
 
 ```sh
-curl http://localhost:8080/health
+curl --fail http://127.0.0.1:8080/ready
 # → {"ok":true}
 ```
 
-Then open <http://localhost:8080>.
+Then open <http://127.0.0.1:8080>. The host publishes port 8080 only on IPv4 loopback. Leave the server bound to all interfaces **within the container** so Docker can reach it. Keep untrusted containers off its private network.
+
+To set the [server environment](#configuration-reference), use a private Compose project `.env` file or export the chosen variables before running `docker compose up -d`. Recreate the container after changes. Protect secrets from source control and avoid sharing resolved Compose output.
 
 ### Persistence
 
@@ -34,7 +36,7 @@ The named volume `passwd-data` is mounted at `/var/lib/passwd-page` inside the
 container and holds `data.db` (SQLite + WAL). It survives `docker compose
 down` and container rebuilds. Removing the volume (including with `down -v`) permanently discards unread links.
 
-For a standalone container use the same database path and a named volume.
+The standalone example below uses a **separate** volume. Compose normally prefixes its volume name with the project name. When moving an existing installation, identify the existing volume first and explicitly reuse it. Never run two instances against one volume.
 
 ```sh
 docker build -t passwd-page:local .
@@ -45,13 +47,15 @@ Run **one replica** against a persistent local disk. Use a private data director
 (mode 0700) for the database, WAL and shared memory. The previous standalone
 image used `/app/passwd.db`. Stop writes, shut it down cleanly and migrate
 that database and any sidecars to the new path before replacing the container.
-Compose already used the new path. Keep the original volume for rollback.
+Compose already used the new path. Keep using the current data volume when rolling back an application build. Check that the selected build can read all active link formats.
 Never restore an old snapshot as a routine rollback. It can make single-use
 shares available again. Avoid retaining snapshots beyond the sharing lifetime.
 
 The free Render blueprint is a demo. Restarts, spin-downs and redeployments
 can discard unread shares. Use a persistent disk at `/var/lib/passwd-page`
 on a disk-capable service or the Compose deployment for durable sharing.
+
+To verify container replacement using synthetic records, run `sh deploy/check-restart.sh passwd-page:local` after building the image. This creates its own temporary volume.
 
 ### Upgrade
 
@@ -62,7 +66,7 @@ git pull && docker compose build --no-cache && docker compose up -d
 ### TLS
 
 The container speaks plain HTTP on `:8080`. Terminate TLS with a reverse
-proxy (Caddy, nginx, Traefik). Caddy snippet in section B.
+proxy (Caddy, nginx, Traefik). See the proxy examples and [trusted peer guidance](#proxy-trust) below.
 
 ---
 
@@ -86,7 +90,7 @@ sudo install -m 0755 passwd-server /usr/local/bin/passwd-server
 ### Create system user and data directory
 
 ```sh
-sudo useradd --system --home-dir /var/lib/passwd-page --shell /usr/sbin/nologin passwd
+sudo useradd --system --user-group --home-dir /var/lib/passwd-page --shell /usr/sbin/nologin passwd
 sudo mkdir -p /var/lib/passwd-page
 sudo chown passwd:passwd /var/lib/passwd-page
 sudo chmod 0700 /var/lib/passwd-page
@@ -101,15 +105,28 @@ sudo systemctl enable --now passwd-page
 sudo systemctl status passwd-page
 ```
 
-The unit is hardened: `NoNewPrivileges`, `ProtectSystem=strict`,
-`MemoryDenyWriteExecute`, `RestrictAddressFamilies=AF_INET AF_INET6`.
-Only `/var/lib/passwd-page` is writable.
+The supplied service binds to `127.0.0.1:8080`. It uses a private umask, a dedicated data directory and systemd filesystem restrictions. To configure environment variables, use `sudo systemctl edit passwd-page` to add a drop-in. This example assumes a local proxy on a dedicated host.
+
+```ini
+[Service]
+Environment=PASSWD_TRUSTED_PROXIES=127.0.0.1
+```
+
+For credentials, reference a root-owned file with mode 0600 using `EnvironmentFile=`. Restart the service after changing its environment and confirm that `/ready` succeeds.
 
 ### Logs
 
 ```sh
 journalctl -u passwd-page -f
 ```
+
+### Proxy trust
+
+- With no trusted proxy configured, all forwarded headers are ignored. Rate limits use the immediate network peer. Requests behind one proxy can then share one budget.
+- For a systemd service with a proxy on the same machine, trust `127.0.0.1` only when other local processes are trusted. Configure the public edge to replace inbound `X-Forwarded-For` with the observed peer. Allow only the proxy to reach the backend.
+- A container usually sees a bridge gateway or a proxy container as the peer. Host loopback and container loopback are separate. Check the actual network topology. Trust the specific controlled proxy address only when no untrusted traffic can reach the service through that address. Avoid trusting an entire shared container subnet. If unsure, leave the list empty.
+- For multiple controlled hops, list the trusted addresses or CIDRs. The server walks the chain from the nearest hop to the first untrusted address. Invalid configuration disables forwarding trust. See [HTTP policy](docs/architecture/security-headers.md).
+- Keep request paths, query strings, IP addresses, authorization headers and bodies out of proxy logs and traces. Disable upstream caching and automatic retries for share requests. Allow the complete 2 MiB API body.
 
 ### Reverse proxy
 
@@ -132,7 +149,11 @@ server {
     ssl_certificate     /etc/letsencrypt/live/passwd.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/passwd.example.com/privkey.pem;
 
+    access_log off;
+    client_max_body_size 2m;
     location / {
+        proxy_cache off;
+        proxy_next_upstream off;
         proxy_pass         http://127.0.0.1:8080;
         proxy_http_version 1.1;
         proxy_set_header   Host              $host;
@@ -155,13 +176,31 @@ sudo systemctl start passwd-page
 
 ---
 
+## Operations
+
+| Endpoint | Expected behavior |
+| --- | --- |
+| `GET /health` | Liveness only. HTTP 200 means the HTTP process responds. |
+| `GET /ready` | Compose checks this endpoint. HTTP 200 means SQLite passed a write probe and the configured disk reserve check. HTTP 503 means storage needs attention. |
+| `GET /api/capabilities` | Returns `{"protectedCreation":false}` by default. Reports the configured feature gate independently of storage readiness. |
+| `GET /metrics` | HTTP 404 until configured. Send `Authorization: Bearer <token>` over HTTPS. Query credentials are ignored. Keep metrics private. |
+
+If readiness fails, check available capacity, mount state and permissions before restarting. Existing retrieval and cleanup may still work. Both one-time deletion and reusable view counts require SQLite writes. Keep those routes reachable when possible. Monitor disk headroom independently of the admission threshold.
+
 ## Configuration reference
 
-| Flag  | Default          | Description          |
-| ----- | ---------------- | -------------------- |
-| -bind | all interfaces | Bind to 127.0.0.1 behind a local proxy |
-| -port | 8080             | HTTP listen port     |
-| -db   | passwd.db (cwd)  | SQLite database path |
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `-bind` | All interfaces | Bind to loopback for a local systemd proxy. Compose restricts publication at the host. |
+| `-port` | `PORT` or 8080 | An explicit flag takes precedence. Compose expects container port 8080. |
+| `-db` | `passwd.db` in the working directory | Both supplied deployment paths specify `/var/lib/passwd-page/data.db`. |
+| `PASSWD_TRUSTED_PROXIES` | Empty | Comma-separated IP addresses or CIDRs. See [proxy trust](#proxy-trust). |
+| `PASSWD_MIN_FREE_BYTES` | 16777216 on Linux and macOS | Disk reserve. Zero disables the free-space check. Other platforms default to zero and reject writes if configured with a nonzero reserve. |
+| `PASSWD_UPLOAD_BYTES_PER_MINUTE` | 67108864 | Combined upload budget per process in fixed one-minute windows. Zero disables this budget. |
+| `PASSWD_DISABLE_V3_WRITES` | `false` | Set `true` to pause both ordinary v3 and protected creation. Legacy creation and existing readers remain available. |
+| `PASSWD_PROTECTED_CREATION` | `false` | Opt-in protected browser creation. Requires v3 writes enabled. Keep off pending independent review. |
+| `METRICS_TOKEN` | Empty | A nonempty bearer token enables aggregate metrics. |
 
-Rate limits (10 creates/min, 60 reads/min per IP) are hard-coded; patch
-`internal/server/middleware.go` to change them.
+Use unsigned decimal integers for byte settings. Invalid values log a warning and use the default. The server limits each client to 10 creations and 60 retrievals per rolling minute across all formats. These request counts remain in effect when the aggregate byte budget is disabled.
+
+To pause protected creation, unset `PASSWD_PROTECTED_CREATION` and restart or recreate the service. Keep the protected reader deployed throughout the lifetime of issued links. Clients must never retry a failed protected creation as an ordinary share. See the [API contract](docs/architecture/api-spec.md) and [storage policy](docs/architecture/storage-schema.md).
