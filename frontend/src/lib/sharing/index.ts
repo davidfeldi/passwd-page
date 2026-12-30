@@ -4,14 +4,14 @@ import {
 } from '../api';
 import { base64urlToKey, decodeKeyMaterial, decryptBytes, encrypt, generateKey, keyToBase64url } from '../crypto';
 import { fileEnvelope, FileMetadataError, MAX_FILE_BYTES, parseFile } from './files';
-import { openProtected, sealProtected, validPassphrase } from './protected';
+import { checkProtectedReader, openProtected, sealProtected, validPassphrase } from './protected';
 import { readLegacy, type Payload } from './legacy';
 
 export type { Payload };
 
 type Input = { kind: 'text'; type: SecretType; text: string } | { kind: 'file'; file: File };
 
-export async function createShare(input: Input, options: ShareOptions, passphrase?: string) {
+export async function createShare(input: Input, options: ShareOptions, passphrase?: string, signal?: AbortSignal) {
 	if (options.version === 'v3p' ? !validPassphrase(passphrase ?? '') : passphrase !== undefined) {
 		throw new Error('Invalid protection choice');
 	}
@@ -39,7 +39,7 @@ export async function createShare(input: Input, options: ShareOptions, passphras
 		const rawKey = await keyToBase64url(key);
 		fragment = options.version === 'legacy' ? rawKey : `v3.${input.kind}.${rawKey}`;
 	}
-	const { id, expiresAt } = await createSecret(ciphertext, options, type);
+	const { id, expiresAt } = await createSecret(ciphertext, options, type, signal);
 	return { path: `/s/${id}#${fragment}`, expiresAt };
 }
 
@@ -87,7 +87,13 @@ export async function inspectLink(id: string, fragment: string): Promise<Ordinar
 			throw new RevealError('unsupported');
 		}
 		if (version === 'v3p') {
-			return { version, id, kind, material: decodeKeyMaterial(privatePart) };
+			const material = decodeKeyMaterial(privatePart);
+				try {
+					await checkProtectedReader();
+				} catch {
+					throw new RevealError('unsupported');
+				}
+				return { version, id, kind, material };
 		}
 		return { version: 'v3', id, kind, key: await base64urlToKey(privatePart) };
 	} catch (error) {
@@ -99,8 +105,8 @@ export async function inspectLink(id: string, fragment: string): Promise<Ordinar
 export function parsePayload(bytes: ArrayBuffer, kind: Payload['kind']): Payload {
 	const raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
 	if (raw?.kind !== kind || !isSecretType(raw.type)) throw new Error('Invalid payload');
-	if (kind === 'file') return { kind, file: parseFile(raw), type: raw.type };
-	if (kind === 'text' && typeof raw.text === 'string') {
+	if (kind === 'file' && raw.text == null) return { kind, file: parseFile(raw), type: raw.type };
+	if (kind === 'text' && typeof raw.text === 'string' && raw.size == null && raw.data == null) {
 		return { kind, text: raw.text, type: raw.type };
 	}
 	throw new Error('Invalid payload');

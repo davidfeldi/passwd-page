@@ -1,4 +1,7 @@
 [
+  { "kind": "text", "type": "text", "text": "ambiguous", "size": 0, "data": "" },
+  { "kind": "file", "type": "file", "name": "", "mime": "application/octet-stream", "size": 0, "data": "" },
+  { "kind": "file", "type": "file", "name": "file", "mime": "text/plain", "text": "ambiguous", "size": 0, "data": "" },
   { "kind": "future", "type": "text", "text": "unsupported" },
   { "kind": "text", "type": "unknown", "text": "unsupported" },
   { "kind": "text", "type": "text" },

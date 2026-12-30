@@ -27,7 +27,7 @@ export function bytesToBase64(buf: ArrayBuffer): string {
 
 function validMetadata(name: string, mime: string): boolean {
 	const encoder = new TextEncoder();
-	return encoder.encode(name).length <= 255 && encoder.encode(mime).length <= 255;
+	return name.length > 0 && mime.length > 0 && encoder.encode(name).length <= 255 && encoder.encode(mime).length <= 255;
 }
 
 export class FileMetadataError extends Error {

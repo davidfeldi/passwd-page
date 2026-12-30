@@ -36,6 +36,17 @@ async function derive(
 	}
 }
 
+// Check the actual profile locally before a one-time read. No real link or
+// passphrase is used for this probe. Cache only a successful capability check.
+let supported: SubtleCrypto | undefined;
+export async function checkProtectedReader() {
+	const subtle = globalThis.crypto?.subtle;
+	if (!subtle || typeof subtle.decrypt !== 'function') throw new Error('Web Crypto unavailable');
+	if (supported === subtle) return;
+	await derive(new ArrayBuffer(PRIVATE_BYTES), 'probe', new Uint8Array(SALT_BYTES), 'decrypt');
+	supported = subtle;
+}
+
 export async function sealProtected(plaintext: string, passphrase: string) {
 	const material = crypto.getRandomValues(new Uint8Array(PRIVATE_BYTES));
 	const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES));

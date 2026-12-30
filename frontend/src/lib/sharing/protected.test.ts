@@ -41,6 +41,18 @@ describe('protected sharing', () => {
 		expect(server).not.toHaveBeenCalled();
 	});
 
+	it('rejects unavailable Web Crypto or profile support before retrieval', async () => {
+		const server = vi.fn();
+		vi.stubGlobal('fetch', server);
+		const partial = { decrypt: vi.fn(), importKey: vi.fn().mockRejectedValue(new Error('unsupported')) };
+		for (const runtime of [undefined, {}, { subtle: partial }]) {
+			vi.stubGlobal('crypto', runtime);
+			await expect(inspectLink(id, 'v3p.text.' + 'A'.repeat(43))).rejects.toMatchObject({ code: 'unsupported' });
+		}
+		expect(partial.importKey).toHaveBeenCalledOnce();
+		expect(server).not.toHaveBeenCalled();
+	});
+
 	it('requires the original private component and exact UTF-8 passphrase', async () => {
 		const a = await sealProtected(input.text, phrase);
 		const b = await sealProtected(input.text, phrase);

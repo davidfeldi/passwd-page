@@ -64,7 +64,8 @@ export async function canCreateProtected(): Promise<boolean> {
 export async function createSecret(
 	ciphertext: string,
 	{ version, expiresIn, burnAfterRead }: ShareOptions,
-	legacyType?: SecretType
+	legacyType?: SecretType,
+	signal?: AbortSignal
 ): Promise<{ id: string; expiresAt: string }> {
 	const body = JSON.stringify({
 		ciphertext, expiresIn, burnAfterRead,
@@ -75,7 +76,7 @@ export async function createSecret(
 	const result = await request(routes[version], {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
-		body
+		signal, body
 	});
 	if (typeof result?.id !== 'string' || !IDs[version].test(result.id) ||
 		typeof result.expiresAt !== 'string' || !Number.isFinite(Date.parse(result.expiresAt))) {

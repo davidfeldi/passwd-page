@@ -24,8 +24,11 @@
 	let passphrase = $state('');
 	let confirmation = $state('');
 
-	onMount(async () => {
-		protectionAvailable = await canCreateProtected();
+	let upload: AbortController | undefined;
+	let fileInput: HTMLInputElement | undefined = $state();
+	onMount(() => {
+		canCreateProtected().then(enabled => protectionAvailable = enabled);
+		return clearSender;
 	});
 
 	function clearPassphrase() {
@@ -88,6 +91,8 @@
 
 	async function handleCreate() {
 		if (!canSubmit) return;
+		const controller = new AbortController();
+		upload = controller;
 		loading = true;
 		errorMsg = '';
 		try {
@@ -96,31 +101,40 @@
 					? { kind: 'file', file: selectedFile }
 					: { kind: 'text', text: secret, type: secretType },
 				{ version: protectedLink ? 'v3p' : legacy ? 'legacy' : 'v3', expiresIn, burnAfterRead },
-				protectedLink ? passphrase : undefined
+				protectedLink ? passphrase : undefined, controller.signal
 			);
+			if (controller.signal.aborted) return;
 			resultUrl = window.location.origin + result.path;
 			resultExpiresAt = result.expiresAt;
 			clearPassphrase();
 			secret = '';
 			selectedFile = null;
 			try {
-				qrSvg = await QRCode.toString(resultUrl, {
+				const svg = await QRCode.toString(resultUrl, {
 					type: 'svg',
 					margin: 1,
 					width: 240,
 					errorCorrectionLevel: 'M'
 				});
+				if (!controller.signal.aborted) qrSvg = svg;
 			} catch {
-				qrSvg = '';
+				if (!controller.signal.aborted) qrSvg = '';
 			}
 		} catch (error) {
-			errorMsg = createErrorMessage(error);
+			if (!controller.signal.aborted) errorMsg = createErrorMessage(error);
 		} finally {
-			loading = false;
+			if (upload === controller) {
+				upload = undefined;
+				loading = false;
+			}
 		}
 	}
 
-	function resetForm() {
+	function clearSender() {
+		upload?.abort();
+		upload = undefined;
+		loading = false;
+		if (fileInput) fileInput.value = '';
 		secret = '';
 		selectedFile = null;
 		resultUrl = '';
@@ -131,6 +145,10 @@
 		errorMsg = '';
 		copied = false;
 		qrSvg = '';
+	}
+
+	function resetForm() {
+		clearSender();
 		requestAnimationFrame(() => {
 			if (mode === 'text') document.getElementById('secret-input')?.focus();
 		});
@@ -148,6 +166,8 @@
 	}
 
 </script>
+
+<svelte:window onpagehide={clearSender} />
 
 <svelte:head>
 	<title>passwd.page — Share a secret</title>
@@ -199,6 +219,7 @@
 						<label for="secret-input" class="sr-only">Your secret</label>
 						<textarea
 							id="secret-input"
+							autocomplete="off"
 							bind:value={secret}
 							placeholder="Paste your secret here..."
 							rows="5"
@@ -218,6 +239,7 @@
 							<input
 								type="file"
 								class="file-input"
+								bind:this={fileInput}
 								onchange={onFileInput}
 								disabled={loading}
 							/>

@@ -9,7 +9,7 @@ import { once } from 'node:events';
 export { expect } from '@playwright/test';
 export const binary = (name: string) => resolve(__dirname, '../..', name);
 
-export async function startServer(dir: string, env: NodeJS.ProcessEnv = {}) {
+export async function startServer(dir: string, env: NodeJS.ProcessEnv = {}, onLog?: (line: string) => void) {
   const child = spawn(binary('passwd-server'), [
     '-bind', '127.0.0.1', '-port', '0', '-db', join(dir, 'test.db'),
   ], { env: { PATH: process.env.PATH, ...env }, stdio: ['ignore', 'ignore', 'pipe'] });
@@ -24,6 +24,7 @@ export async function startServer(dir: string, env: NodeJS.ProcessEnv = {}) {
     const origin = await new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('Timed out starting test server')), 10000);
       lines.on('line', line => {
+        onLog?.(line);
         const address = line.match(/server listening.*addr=(127\.0\.0\.1:\d+)/);
         if (address) {
           clearTimeout(timer);
