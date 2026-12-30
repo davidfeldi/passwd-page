@@ -45,31 +45,48 @@ func directory(key string) (string, os.FileInfo, error) {
 	return root, info, nil
 }
 
-func contains(root, path string) bool {
-	rel, err := filepath.Rel(root, path)
-	return err == nil && filepath.IsLocal(rel)
-}
-
-// Check isolation in both directions, so share_file cannot export a grant
-// even when an operator has configured overlapping directories.
-func separateReceipts() bool {
-	if os.Getenv(receiptDir) == "" {
-		return true
-	}
-	root, info, err := directory(receiptDir)
-	if err != nil {
-		return false
-	}
-	for _, key := range []string{readDir, writeDir} {
-		if os.Getenv(key) == "" {
-			continue
-		}
-		other, otherInfo, err := directory(key)
-		if err != nil || os.SameFile(info, otherInfo) || contains(root, other) || contains(other, root) {
+// Compare directory identities so aliases on case-insensitive filesystems
+// cannot hide an overlapping tree. Paths have already been resolved.
+func outside(root os.FileInfo, path string) bool {
+	for {
+		info, err := os.Stat(path)
+		if err != nil || os.SameFile(root, info) {
 			return false
 		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return true
+		}
+		path = parent
 	}
-	return true
+}
+
+// The helper must be outside every configured tree, including those used
+// by other operations. Receipts must also be separate from input and output.
+func approvalRoot(key, helper string) (string, os.FileInfo, error) {
+	var active, receipts string
+	var activeInfo, receiptInfo os.FileInfo
+	for _, name := range []string{receiptDir, readDir, writeDir} {
+		if os.Getenv(name) == "" {
+			continue
+		}
+		root, info, err := directory(name)
+		if err != nil || !outside(info, filepath.Dir(helper)) {
+			return "", nil, errDenied
+		}
+		if name == receiptDir {
+			receipts, receiptInfo = root, info
+		} else if receiptInfo != nil && (!outside(receiptInfo, root) || !outside(info, receipts)) {
+			return "", nil, errDenied
+		}
+		if name == key {
+			active, activeInfo = root, info
+		}
+	}
+	if activeInfo == nil {
+		return "", nil, errDenied
+	}
+	return active, activeInfo, nil
 }
 
 // The operator chooses the directory and helper outside the agent's tool
@@ -91,12 +108,12 @@ func approvedPath(ctx context.Context, op, name string) (string, error) {
 		strings.HasSuffix(name, ".") || strings.ContainsAny(name, "/\\:") || strings.IndexFunc(name, unicode.IsControl) >= 0 {
 		return "", errDenied
 	}
-	root, info, err := directory(key)
-	if err != nil || !separateReceipts() {
+	helper, err := filepath.EvalSymlinks(helper)
+	if err != nil {
 		return "", errDenied
 	}
-	helper, err = filepath.EvalSymlinks(helper)
-	if err != nil || contains(root, helper) {
+	root, info, err := approvalRoot(key, helper)
+	if err != nil {
 		return "", errDenied
 	}
 	path := filepath.Join(root, name)
@@ -105,8 +122,8 @@ func approvedPath(ctx context.Context, op, name string) (string, error) {
 	if exec.CommandContext(ctx, helper, op, path).Run() != nil {
 		return "", errDenied
 	}
-	current, opened, err := directory(key)
-	if err != nil || current != root || !os.SameFile(info, opened) || !separateReceipts() {
+	current, opened, err := approvalRoot(key, helper)
+	if err != nil || current != root || !os.SameFile(info, opened) {
 		return "", errDenied
 	}
 	return path, nil

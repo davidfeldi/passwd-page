@@ -52,7 +52,7 @@ func Revoke(ctx context.Context, f io.Reader, server string) error {
 	}
 	// The transport validates the ID namespace and token before constructing a request.
 	err = client.NewClient(base).Revoke(ctx, r.ID, r.Token)
-	if errors.Is(err, client.ErrInvalidRequest) {
+	if errors.Is(err, client.ErrInvalidGrant) {
 		return ErrInvalidReceipt
 	}
 	return err

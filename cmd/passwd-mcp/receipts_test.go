@@ -26,10 +26,14 @@ func TestMCPReceipts(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v3/secrets":
 			created := protocol.CreateResponse{ID: id, ExpiresAt: "2030-01-01T00:00:00Z"}
-			if n == 1 {
-				created.RevokeToken = token
-			}
 			w.WriteHeader(http.StatusCreated)
+			switch n {
+			case 1:
+				created.RevokeToken = token
+			case 4:
+				json.NewEncoder(w).Encode(map[string]any{"id": id, "expiresAt": created.ExpiresAt, "revokeToken": []string{token}})
+				return
+			}
 			json.NewEncoder(w).Encode(created)
 		case "/api/v3/secrets/" + id + "/revoke":
 			if r.Header.Get("Authorization") != "Bearer "+token {
@@ -122,11 +126,13 @@ test "$1" = "$APPROVED_OPERATION" && test "$2" = "$APPROVED_PATH"
 		t.Fatal(err)
 	}
 	t.Setenv("APPROVED_OPERATION", "save_receipt")
-	reply = call("share_secret", args, false)
-	if reply["receipt_saved"] != false || reply["warning"] == nil || reply["url"] == nil || calls.Load() != 3 {
-		t.Fatal("wrong old server result")
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatal("left a receipt placeholder")
+	for _, n := range []int32{3, 4} {
+		reply = call("share_secret", args, false)
+		if reply["receipt_saved"] != false || reply["warning"] == nil || reply["url"] == nil || calls.Load() != n {
+			t.Fatal("missing or unusable grant should leave a recipient link and a warning")
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("left a receipt placeholder")
+		}
 	}
 }

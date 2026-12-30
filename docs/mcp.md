@@ -37,9 +37,11 @@ directory. The server refuses links for another origin before spending a read.
 The approval program is an operator-supplied absolute executable. It receives
 two arguments, the operation (`deliver_secret`, `share_file`, `save_receipt` or
 `revoke_secret`) and the absolute local path. It must request confirmation
-through a trusted UI outside MCP stdio, and exit with status 0 only on approval. Failure, missing configuration
-or a one-minute timeout denies the transfer. Keep the executable outside all
-directories. No shell command is constructed from the arguments.
+through a trusted UI outside MCP stdio and exit with status 0 only on approval.
+Failure, missing configuration or a one-minute timeout denies the transfer.
+The process checks all configured directories for each transfer and rejects
+an executable inside any of them. It passes arguments directly to the helper
+without constructing a shell command.
 
 Use `deliver_secret` for all files and legacy links. The plaintext tool refuses
 legacy links before retrieval because they can contain arbitrary bytes.
@@ -62,9 +64,10 @@ With this option enabled, add `"receipt": "sample.json"` to a `share_file`
 or `share_secret` call. Saving requires a separate `save_receipt` approval
 and a new filename. Denial or a reservation failure stops the upload. A
 successful result includes the recipient link and `receipt_saved: true`.
-If an older server omits the token or saving fails after upload, the result
-includes the link, `receipt_saved: false` and a warning. The tool never
-retries with an older format. Legacy creation cannot request a receipt.
+If the server omits the token or sends an unusable one, the tool returns
+the link, `receipt_saved: false` and a warning. The same applies if saving
+the receipt fails after upload. The tool never retries with an older format.
+Legacy creation cannot request a receipt.
 
 To stop future retrievals, call `revoke_secret` with
 `{"receipt":"sample.json"}`. The helper must approve `revoke_secret`.
