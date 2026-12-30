@@ -1,8 +1,8 @@
 # SQLite storage
 
-The authoritative schema, migrations and statements are in [sqlite.go](../../internal/storage/sqlite.go). The store generates IDs and returns opaque records. A caller selects a supported format at creation time. Both namespaces use 16 random bytes encoded as lowercase hex. Legacy IDs are 32 characters long. Ordinary v3 adds the literal prefix `v3_`.
+The authoritative schema, migrations and statements are in [sqlite.go](../../internal/storage/sqlite.go). The store generates IDs and returns opaque records. A caller selects a supported format at creation time. All namespaces use 16 random bytes encoded as lowercase hex. Legacy IDs are 32 characters long. Ordinary v3 adds the literal prefix `v3_`. Protected browser shares use `v3p_`. The server can see which profile was selected.
 
-The entire ID is the existing `TEXT PRIMARY KEY`. SQLite requires no table rewrite. Route validation separates the namespaces, and all retrieval statements match the exact key. An older application that accepts only 32 hex characters cannot consume a v3 record. To roll back new writes while retaining v3 access, pause creation on a version that still supports the v3 reader.
+The entire ID is the existing `TEXT PRIMARY KEY`. SQLite requires no table rewrite. Route validation separates the namespaces, and all retrieval statements match the exact key. An older application that accepts only 32 hex characters cannot consume a v3 record. To roll back new writes while retaining v3 access, pause creation on a version that supports both ordinary and protected readers. Disabling protected creation alone does not remove existing protected links.
 
 ## Record lifetime
 
@@ -13,7 +13,7 @@ The entire ID is the existing `TEXT PRIMARY KEY`. SQLite requires no table rewri
 | burn_after_read | One-time or reusable |
 | expires_at, created_at | UTC RFC3339 timestamps |
 | views | Reusable retrieval count |
-| type | Visible legacy hint. V3 stores the neutral default text regardless of encrypted content. |
+| type | Visible legacy hint. Both v3 profiles store the neutral default text regardless of encrypted content. |
 
 The indexed expiry timestamp is checked in every retrieval statement. The periodic cleanup worker removes expired rows for space reclamation. One-time reads use `DELETE ... RETURNING` and reusable reads use `UPDATE ... RETURNING` to update the view count. Deletion precedes HTTP delivery. A second reader cannot retrieve that deleted record. Removal from the active table does not guarantee physical erasure from storage or backups.
 
@@ -25,6 +25,6 @@ Run a single instance against durable local storage. SQLite uses WAL mode and a 
 
 ## Readiness and write admission
 
-The server's `GET /ready` probe and both creation endpoints check free disk space and perform an empty SQLite update to verify write access. A failed probe or insufficient reserve returns a generic 503. Existing retrieval and expiry cleanup remain available when SQLite permits writes. The reserve is a threshold checked before admission. Concurrent writes or WAL growth can still reduce free space below it.
+The server's `GET /ready` probe and all creation endpoints check free disk space and perform an empty SQLite update to verify write access. A failed probe or insufficient reserve returns a generic 503. Existing retrieval and expiry cleanup remain available when SQLite permits writes. The reserve is a threshold checked before admission. Concurrent writes or WAL growth can still reduce free space below it.
 
-`PASSWD_MIN_FREE_BYTES` defaults to 16 MiB on Linux and macOS. Other platforms default to the SQLite check alone and reject writes if a nonzero reserve is explicitly requested. Zero disables the disk check only. `PASSWD_UPLOAD_BYTES_PER_MINUTE` defaults to 64 MiB per process across both creation routes. A value of zero disables this byte budget. Known request lengths are charged at admission, including failed attempts. Unknown lengths are charged as read. Excess requests get 429 until the next fixed one-minute window. Set both values in integer bytes and restart the server.
+`PASSWD_MIN_FREE_BYTES` defaults to 16 MiB on Linux and macOS. Other platforms default to the SQLite check alone and reject writes if a nonzero reserve is explicitly requested. Zero disables the disk check only. `PASSWD_UPLOAD_BYTES_PER_MINUTE` defaults to 64 MiB per process across all creation routes. A value of zero disables this byte budget. Known request lengths are charged at admission, including failed attempts. Unknown lengths are charged as read. Excess requests get 429 until the next fixed one-minute window. Set both values in integer bytes and restart the server.
