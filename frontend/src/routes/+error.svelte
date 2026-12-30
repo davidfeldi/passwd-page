@@ -4,7 +4,6 @@
 
 <svelte:head>
 	<title>passwd.page — {$page.status}</title>
-	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
 </svelte:head>
 
 <main>
@@ -54,7 +53,7 @@
 		justify-content: center;
 		padding: 2rem 1.5rem;
 		background: #ffffff;
-		font-family: 'Inter', sans-serif;
+		font-family: var(--font-body);
 	}
 
 	.container {
@@ -114,7 +113,7 @@
 		padding: 0.6rem 1.5rem;
 		background: #0d0d0d;
 		color: #ffffff;
-		font-family: 'Inter', sans-serif;
+		font-family: var(--font-body);
 		font-size: 14px;
 		font-weight: 500;
 		border-radius: 9999px;

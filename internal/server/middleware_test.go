@@ -1,11 +1,14 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -19,7 +22,7 @@ func TestSecurityHeaders(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 
 	expected := map[string]string{
-		"Content-Security-Policy": "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
+		"Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
 			"img-src 'self' data:; connect-src 'self'; font-src 'self'; " +
 			"base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
 		"Strict-Transport-Security": "max-age=31536000; includeSubDomains; preload",
@@ -161,5 +164,34 @@ func TestMaxBodySize(t *testing.T) {
 
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("large body: got status %d, want %d", rec.Code, http.StatusRequestEntityTooLarge)
+	}
+}
+
+func TestEmbeddedScriptPolicies(t *testing.T) {
+	frontend := fstest.MapFS{
+		"index.html": {Data: []byte("<script type=\"application/ld+json\">{}</script><script>\n home()\n</script>")},
+		"share.html": {Data: []byte("<script>\r\n share()\r\n</script>")},
+		"200.html":   {Data: []byte("<script>open()</script>")},
+	}
+	router := NewServer(newTestStore(t), WithFrontend(frontend)).httpServer.Handler
+	for route, scripts := range map[string][]string{
+		"/":                                   {"{}", "\n home()\n"},
+		"/index.html":                         {"{}", "\n home()\n"},
+		"/share":                              {"\n share()\n"},
+		"/share.html":                         {"\n share()\n"},
+		"/s/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {"open()"},
+		"/api/secrets/missing":                nil,
+	} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, route, nil))
+		csp := rec.Header().Get("Content-Security-Policy")
+		want := "script-src 'self'"
+		for _, script := range scripts {
+			digest := sha256.Sum256([]byte(script))
+			want += " 'sha256-" + base64.StdEncoding.EncodeToString(digest[:]) + "'"
+		}
+		if !strings.Contains(csp, want+";") {
+			t.Errorf("wrong script policy for %s: %s", route, csp)
+		}
 	}
 }
