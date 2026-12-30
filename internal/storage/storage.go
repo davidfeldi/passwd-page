@@ -3,6 +3,7 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
 	"time"
 
 	"github.com/davidfeldi/passwd-page/internal/protocol"
@@ -31,6 +32,7 @@ const (
 // CreateParams holds the parameters for creating a new secret.
 type CreateParams struct {
 	Format        ShareFormat
+	RevokeDigest  *[sha256.Size]byte
 	Ciphertext    []byte
 	BurnAfterRead bool
 	ExpiresAt     time.Time
@@ -54,6 +56,10 @@ type Store interface {
 	// delete the secret and return it in the same operation.
 	// Increments the view counter for non-burn secrets.
 	Get(ctx context.Context, id string) (*Secret, error)
+
+	// Revoke atomically deletes a live record matching its full, profile-prefixed
+	// ID and digest. Reports false if the grant is unavailable.
+	Revoke(ctx context.Context, id string, digest [sha256.Size]byte) (bool, error)
 
 	// Delete removes a secret by ID. No error if it doesn't exist.
 	Delete(ctx context.Context, id string) error
