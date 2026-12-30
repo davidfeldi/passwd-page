@@ -6,17 +6,13 @@ import (
 	"os"
 	"strings"
 
-	"github.com/davidfeldi/passwd-page/internal/protocol"
 	"github.com/davidfeldi/passwd-page/internal/storage"
 )
 
 func registerOperations(mux *http.ServeMux, store storage.Store) {
 	handle(mux, "GET /health", HealthCheck())
+	handle(mux, "GET /ready", readyCheck(store))
 	handle(mux, "GET /metrics", Metrics(store))
-}
-
-func newCreateAdmission(store storage.Store) func(http.Handler) http.Handler {
-	return MaxBodySize(protocol.MaxRequestBytes)
 }
 
 // Metrics is disabled unless the operator has configured a bearer token.

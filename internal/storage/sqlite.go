@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -52,6 +53,7 @@ const (
 
 // SQLiteStore implements Store using SQLite.
 type SQLiteStore struct {
+	path        string
 	db          *sql.DB
 	stmtInsert  *sql.Stmt
 	stmtBurn    *sql.Stmt
@@ -95,7 +97,7 @@ func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 		return nil, fmt.Errorf("add type column: %w", err)
 	}
 
-	s := &SQLiteStore{db: db}
+	s := &SQLiteStore{db: db, path: dbPath}
 
 	// Prepare statements
 	s.stmtInsert, err = db.Prepare(insertSQL)
@@ -164,7 +166,7 @@ func (s *SQLiteStore) Create(ctx context.Context, params CreateParams) (string, 
 		return "", fmt.Errorf("insert secret: %w", err)
 	}
 
-	s.db.ExecContext(ctx, `UPDATE counters SET value = value + 1 WHERE key = 'total_created'`)
+	s.incrementCounter(ctx, "total_created", 1)
 
 	return id, nil
 }
@@ -212,7 +214,7 @@ func (s *SQLiteStore) Get(ctx context.Context, id string) (*Secret, error) {
 		return nil, err
 	}
 	if sec != nil {
-		s.db.ExecContext(ctx, `UPDATE counters SET value = value + 1 WHERE key = 'total_burned'`)
+		s.incrementCounter(ctx, "total_burned", 1)
 		return sec, nil
 	}
 
@@ -249,10 +251,22 @@ func (s *SQLiteStore) Cleanup(ctx context.Context) (int, error) {
 	}
 
 	if count > 0 {
-		s.db.ExecContext(ctx, `UPDATE counters SET value = value + ? WHERE key = 'total_expired'`, count)
+		s.incrementCounter(ctx, "total_expired", count)
 	}
 
 	return int(count), nil
+}
+
+// Counters are approximate. A failed metric update must never turn a
+// successful one-time retrieval into an error or trigger another read.
+func (s *SQLiteStore) incrementCounter(ctx context.Context, key string, delta int64) {
+	result, err := s.db.ExecContext(ctx, `UPDATE counters SET value = value + ? WHERE key = ?`, delta, key)
+	if err == nil {
+		if n, err := result.RowsAffected(); err == nil && n == 1 {
+			return
+		}
+	}
+	slog.Warn("counter update failed", "counter", key)
 }
 
 // Stats returns anonymous usage counters.
@@ -288,6 +302,9 @@ func (s *SQLiteStore) Stats(ctx context.Context) (*Stats, error) {
 		}
 	}
 
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate counters: %w", err)
+	}
 	return stats, nil
 }
 

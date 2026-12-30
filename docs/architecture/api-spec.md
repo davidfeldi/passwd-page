@@ -53,6 +53,6 @@ Errors follow `{"error":{"code":"not_found","message":"Secret not found"}}`. Cli
 | 415 | unsupported_media_type |
 | 429 | rate_limited |
 | 500 | internal_error |
-| 503 | writes_disabled |
+| 503 | writes_disabled, storage_unavailable |
 
-`GET /health` returns `{"ok":true}` for liveness. `GET /metrics` is disabled by default. Rate limits and bearer authentication are documented in the [HTTP policy](./security-headers.md).
+`GET /health` returns `{"ok":true}` for liveness. `GET /ready` checks storage readiness, including the configured free-space reserve. See [write admission](./storage-schema.md#readiness-and-write-admission). `GET /metrics` is disabled by default. Rate limits and bearer authentication are documented in the [HTTP policy](./security-headers.md).

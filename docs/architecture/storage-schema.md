@@ -22,3 +22,9 @@ The counters table tracks total creations, burns and expired cleanup separately 
 ## Deployment
 
 Run a single instance against durable local storage. SQLite uses WAL mode and a five-second busy timeout. Protect the containing directory and keep the DB, WAL and shared-memory files together. Never restore an older snapshot as an ordinary application rollback. It can revive consumed records. See [self-hosting](../../SELF_HOSTING.md).
+
+## Readiness and write admission
+
+The server's `GET /ready` probe and both creation endpoints check free disk space and perform an empty SQLite update to verify write access. A failed probe or insufficient reserve returns a generic 503. Existing retrieval and expiry cleanup remain available when SQLite permits writes. The reserve is a threshold checked before admission. Concurrent writes or WAL growth can still reduce free space below it.
+
+`PASSWD_MIN_FREE_BYTES` defaults to 16 MiB on Linux and macOS. Other platforms default to the SQLite check alone and reject writes if a nonzero reserve is explicitly requested. Zero disables the disk check only. `PASSWD_UPLOAD_BYTES_PER_MINUTE` defaults to 64 MiB per process across both creation routes. A value of zero disables this byte budget. Known request lengths are charged at admission, including failed attempts. Unknown lengths are charged as read. Excess requests get 429 until the next fixed one-minute window. Set both values in integer bytes and restart the server.
