@@ -1,0 +1,6 @@
+[
+  { "kind": "text", "type": "api_key", "text": "fixture-Δ-🔐\n" },
+  { "kind": "text", "type": "text", "text": "{\"kind\":\"file\",\"data\":\"AA==\"}" },
+  { "kind": "file", "type": "file", "name": "sample.bin", "mime": "application/octet-stream", "size": 5, "data": "AID//wo=" },
+  { "kind": "file", "type": "env_file", "name": "empty.env", "mime": "text/plain", "size": 0, "data": "" }
+]
