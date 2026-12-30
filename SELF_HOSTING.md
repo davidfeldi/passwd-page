@@ -55,7 +55,7 @@ The free Render blueprint is a demo. Restarts, spin-downs and redeployments
 can discard unread shares. Use a persistent disk at `/var/lib/passwd-page`
 on a disk-capable service or the Compose deployment for durable sharing.
 
-To verify container replacement using synthetic records, run `sh deploy/check-restart.sh passwd-page:local` after building the image. This creates its own temporary volume.
+To verify container replacement using synthetic records, run `sh deploy/check-restart.sh passwd-page:local` after building the image. The check creates separate temporary volumes for the database and sender receipts. It checks unread, consumed and revoked shares and uses a saved receipt after replacement.
 
 ### Upgrade
 
