@@ -1,5 +1,8 @@
 <script lang="ts">
-	import { EXPIRIES, TYPES, type SecretType } from '$lib/api';
+	import { onMount } from 'svelte';
+	import PassphraseField from '$lib/sharing/PassphraseField.svelte';
+	import { validPassphrase } from '$lib/sharing/protected';
+	import { canCreateProtected, EXPIRIES, TYPES, type SecretType } from '$lib/api';
 	import { createShare, createErrorMessage } from '$lib/sharing';
 	import { formatBytes, MAX_FILE_BYTES } from '$lib/sharing/files';
 	import QRCode from 'qrcode';
@@ -16,6 +19,19 @@
 	let dragActive = $state(false);
 	let expiresIn = $state<keyof typeof EXPIRIES>('24h');
 	let legacy = $state(false);
+	let protectionAvailable = $state(false);
+	let protectedLink = $state(false);
+	let passphrase = $state('');
+	let confirmation = $state('');
+
+	onMount(async () => {
+		protectionAvailable = await canCreateProtected();
+	});
+
+	function clearPassphrase() {
+		passphrase = '';
+		confirmation = '';
+	}
 	let burnAfterRead = $state(true);
 	let secretType: SecretType = $state('text');
 	let loading = $state(false);
@@ -28,7 +44,8 @@
 	const burnLabel = $derived(burnAfterRead ? 'once' : 'until expiry');
 
 	const canSubmit = $derived(
-		!loading && (mode === 'text' ? secret.trim().length > 0 : selectedFile !== null)
+		!loading && (mode === 'text' ? secret.trim().length > 0 : selectedFile !== null) &&
+		(!protectedLink || (protectionAvailable && !legacy && validPassphrase(passphrase) && passphrase === confirmation))
 	);
 
 	function pickFile(files: FileList | null | undefined) {
@@ -78,10 +95,12 @@
 				mode === 'file' && selectedFile
 					? { kind: 'file', file: selectedFile }
 					: { kind: 'text', text: secret, type: secretType },
-				{ version: legacy ? 'legacy' : 'v3', expiresIn, burnAfterRead }
+				{ version: protectedLink ? 'v3p' : legacy ? 'legacy' : 'v3', expiresIn, burnAfterRead },
+				protectedLink ? passphrase : undefined
 			);
 			resultUrl = window.location.origin + result.path;
 			resultExpiresAt = result.expiresAt;
+			clearPassphrase();
 			secret = '';
 			selectedFile = null;
 			try {
@@ -106,6 +125,8 @@
 		selectedFile = null;
 		resultUrl = '';
 		legacy = false;
+		protectedLink = false;
+		clearPassphrase();
 		resultExpiresAt = '';
 		errorMsg = '';
 		copied = false;
@@ -250,8 +271,27 @@
 					</div>
 				</div>
 
+				{#if protectionAvailable}
+					<div class="protection">
+						<label class="toggle-label">
+							<input type="checkbox" bind:checked={protectedLink} disabled={loading || legacy}
+								onchange={() => clearPassphrase()} />
+							Require a passphrase
+						</label>
+						{#if protectedLink}
+							<p class="result-info">Use a strong, unique passphrase. Send it separately. The recipient needs a supported browser.</p>
+							<PassphraseField id="passphrase-input" bind:value={passphrase} disabled={loading} />
+							<PassphraseField id="passphrase-confirm-input" label="Confirm passphrase" bind:value={confirmation} disabled={loading} />
+							{#if confirmation && passphrase !== confirmation}
+								<p class="error" role="alert">Passphrases do not match.</p>
+							{:else if passphrase && !validPassphrase(passphrase)}
+								<p class="error" role="alert">Enter a valid Unicode passphrase.</p>
+							{/if}
+						{/if}
+					</div>
+				{/if}
 				<label class="toggle-label">
-					<input type="checkbox" bind:checked={legacy} disabled={loading} />
+					<input type="checkbox" bind:checked={legacy} disabled={loading || protectedLink} />
 					Create a legacy link for older clients
 				</label>
 				{#if legacy}
@@ -260,7 +300,13 @@
 						{#if mode === 'file'}Open this file in a browser for a compatible download.{/if}
 					</p>
 				{/if}
-				<p class="result-info">Anyone with the full link can retrieve this secret {burnLabel}.</p>
+				<p class="result-info">
+					{#if protectedLink}
+						The recipient can retrieve the encrypted share {burnLabel}. They need the full link and passphrase to unlock it.
+					{:else}
+						Anyone with the full link can retrieve this secret {burnLabel}.
+					{/if}
+				</p>
 
 				{#if errorMsg}
 					<div class="error" role="alert">{errorMsg}</div>
@@ -309,7 +355,11 @@
 				<p class="result-info">
 					Copy the entire link, including everything after the <strong>#</strong>.
 					Expires <time datetime={resultExpiresAt}>{new Date(resultExpiresAt).toUTCString()}</time>.
-					Anyone with it can view the secret <strong>{burnLabel}</strong>.
+					{#if protectedLink}
+						<strong>Passphrase required.</strong> Send it through a separate channel.
+					{:else}
+						Anyone with the link can retrieve the secret <strong>{burnLabel}</strong>.
+					{/if}
 				</p>
 
 				<button type="button" class="btn-reset" onclick={resetForm}>
@@ -549,6 +599,13 @@
 		border-color: var(--mint);
 		box-shadow: 0 0 0 3px rgba(60, 242, 176, 0.12);
 	}
+
+	.protection {
+		border-block: 1px solid var(--line);
+		padding-block: 1rem;
+	}
+
+	.toggle-label input { accent-color: var(--mint); }
 
 	/* --- Toggle switch --- */
 

@@ -2,15 +2,19 @@ import {
 	ApiError, createSecret, getSecret, IDs, isSecretType,
 	type SecretType, type ShareOptions
 } from '../api';
-import { base64urlToKey, decryptBytes, encrypt, generateKey, keyToBase64url } from '../crypto';
+import { base64urlToKey, decodeKeyMaterial, decryptBytes, encrypt, generateKey, keyToBase64url } from '../crypto';
 import { fileEnvelope, FileMetadataError, MAX_FILE_BYTES, parseFile } from './files';
+import { openProtected, sealProtected, validPassphrase } from './protected';
 import { readLegacy, type Payload } from './legacy';
 
 export type { Payload };
 
 type Input = { kind: 'text'; type: SecretType; text: string } | { kind: 'file'; file: File };
 
-export async function createShare(input: Input, options: ShareOptions) {
+export async function createShare(input: Input, options: ShareOptions, passphrase?: string) {
+	if (options.version === 'v3p' ? !validPassphrase(passphrase ?? '') : passphrase !== undefined) {
+		throw new Error('Invalid protection choice');
+	}
 	let plaintext: string;
 	let type: SecretType;
 	if (input.kind === 'file') {
@@ -23,10 +27,18 @@ export async function createShare(input: Input, options: ShareOptions) {
 		plaintext = options.version === 'legacy' ? input.text : JSON.stringify(input);
 	}
 
-	const key = await generateKey();
-	const ciphertext = await encrypt(plaintext, key);
-	const rawKey = await keyToBase64url(key);
-	const fragment = options.version === 'legacy' ? rawKey : `v3.${input.kind}.${rawKey}`;
+	let ciphertext: string;
+	let fragment: string;
+	if (options.version === 'v3p') {
+		const sealed = await sealProtected(plaintext, passphrase!);
+		ciphertext = sealed.ciphertext;
+		fragment = `v3p.${input.kind}.${sealed.privatePart}`;
+	} else {
+		const key = await generateKey();
+		ciphertext = await encrypt(plaintext, key);
+		const rawKey = await keyToBase64url(key);
+		fragment = options.version === 'legacy' ? rawKey : `v3.${input.kind}.${rawKey}`;
+	}
 	const { id, expiresAt } = await createSecret(ciphertext, options, type);
 	return { path: `/s/${id}#${fragment}`, expiresAt };
 }
@@ -43,10 +55,16 @@ export function createErrorMessage(error: unknown) {
 	return 'Unable to create a link. Check your connection and server settings.';
 }
 
-type Link = { id: string; key: CryptoKey } & (
-	| { version: 'legacy' }
-	| { version: 'v3'; kind: Payload['kind'] }
-);
+type OrdinaryLink =
+	| { version: 'legacy'; id: string; key: CryptoKey }
+	| { version: 'v3'; id: string; key: CryptoKey; kind: Payload['kind'] };
+type ProtectedLink = { version: 'v3p'; id: string; material: ArrayBuffer; kind: Payload['kind'] };
+
+export interface PendingShare {
+	id: string;
+	ciphertext: string;
+	burnAfterRead: boolean;
+}
 
 export class RevealError extends Error {
 	constructor(readonly code: 'invalid-link' | 'unsupported' | 'not-found' | 'rate-limit' | 'decrypt-failed' | 'server-error') {
@@ -55,23 +73,25 @@ export class RevealError extends Error {
 }
 
 // No request is made until the entire link is recognized and its key imports.
-export async function inspectLink(id: string, fragment: string): Promise<Link> {
-	const legacy = IDs.legacy.test(id);
-	if (!legacy && !IDs.v3.test(id)) {
-		throw new RevealError(/^v\d/.test(id) ? 'unsupported' : 'invalid-link');
-	}
-	const match = legacy ? null : /^v3\.(text|file)\.([A-Za-z0-9_-]{43})$/.exec(fragment);
-	if (!legacy && !match) {
-		throw new RevealError(fragment && !/^v3\.(text|file)\./.test(fragment) ? 'unsupported' : 'invalid-link');
-	}
-	const raw = match?.[2] ?? fragment;
-	if (raw.length !== 43) throw new RevealError('invalid-link');
+export async function inspectLink(id: string, fragment: string): Promise<OrdinaryLink | ProtectedLink> {
 	try {
-		const key = await base64urlToKey(raw);
-		return legacy
-			? { id: id.toLowerCase(), key, version: 'legacy' }
-			: { id, key, version: 'v3', kind: match?.[1] === 'file' ? 'file' : 'text' };
-	} catch {
+		if (IDs.legacy.test(id)) {
+			return { version: 'legacy', id: id.toLowerCase(), key: await base64urlToKey(fragment) };
+		}
+		if (!IDs.v3.test(id) && !IDs.v3p.test(id)) {
+			throw new RevealError(/^v\d/.test(id) ? 'unsupported' : 'invalid-link');
+		}
+		const [version, kind, privatePart, extra] = fragment.split('.');
+		if (!fragment || !privatePart || extra !== undefined) throw new RevealError('invalid-link');
+		if ((kind !== 'text' && kind !== 'file') || version !== (IDs.v3p.test(id) ? 'v3p' : 'v3')) {
+			throw new RevealError('unsupported');
+		}
+		if (version === 'v3p') {
+			return { version, id, kind, material: decodeKeyMaterial(privatePart) };
+		}
+		return { version: 'v3', id, kind, key: await base64urlToKey(privatePart) };
+	} catch (error) {
+		if (error instanceof RevealError) throw error;
 		throw new RevealError('invalid-link');
 	}
 }
@@ -86,20 +106,41 @@ export function parsePayload(bytes: ArrayBuffer, kind: Payload['kind']): Payload
 	throw new Error('Invalid payload');
 }
 
-export async function consume(link: Link) {
-	let result;
+async function retrieve(link: OrdinaryLink | ProtectedLink) {
 	try {
-		result = await getSecret(link.version, link.id);
+		return await getSecret(link.version, link.id);
 	} catch (error) {
 		if (error instanceof ApiError && error.status === 404) throw new RevealError('not-found');
 		if (error instanceof ApiError && error.status === 429) throw new RevealError('rate-limit');
 		throw new RevealError('server-error');
 	}
+}
 
+export async function consume(link: OrdinaryLink) {
+	const result = await retrieve(link);
 	try {
 		const bytes = await decryptBytes(result.ciphertext, link.key);
 		const payload = link.version === 'v3' ? parsePayload(bytes, link.kind) : readLegacy(bytes, result.type);
 		return { payload, burnAfterRead: result.burnAfterRead };
+	} catch {
+		throw new RevealError('decrypt-failed');
+	}
+}
+
+// The UI retries with the encrypted response only. No key or passphrase is retained.
+export async function unlock(link: ProtectedLink, passphrase: string, pending?: PendingShare) {
+	if (!validPassphrase(passphrase) || (pending && pending.id !== link.id)) {
+		throw new RevealError('invalid-link');
+	}
+	const { ciphertext, burnAfterRead } = pending ?? await retrieve(link);
+	let bytes: ArrayBuffer;
+	try {
+		bytes = await openProtected(ciphertext, link.material, passphrase);
+	} catch {
+		return { retry: { ciphertext, burnAfterRead, id: link.id } };
+	}
+	try {
+		return { payload: parsePayload(bytes, link.kind), burnAfterRead };
 	} catch {
 		throw new RevealError('decrypt-failed');
 	}

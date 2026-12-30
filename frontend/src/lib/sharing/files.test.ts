@@ -41,7 +41,9 @@ describe('browser file delivery', () => {
 		vi.stubGlobal('fetch', server);
 		const link = await createShare({ kind: 'file', file }, options);
 		expect(link.path.startsWith('/s/' + id + '#v3.file.')).toBe(true);
-		const { payload } = await consume(await inspectLink(id, link.path.split('#')[1]));
+		const descriptor = await inspectLink(id, link.path.split('#')[1]);
+		if (descriptor.version !== 'v3') throw new Error('Expected v3 file link');
+		const { payload } = await consume(descriptor);
 		expect(payload.kind).toBe('file');
 		if (payload.kind !== 'file') return;
 		expect(payload.file.name).toBe(file.name);
