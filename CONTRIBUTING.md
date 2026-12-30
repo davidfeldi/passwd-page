@@ -66,9 +66,9 @@ Keep PRs focused — one logical change per PR is much easier to review.
 
 ## Reporting security issues
 
-Please do **not** open a public issue for a vulnerability that could expose
-secrets. Email the maintainer (see the GitHub profile) with details and a repro,
-and allow reasonable time to patch before disclosure.
+Use the [private reporting form](https://github.com/davidfeldi/passwd-page/security/advisories/new).
+Read the [security policy](SECURITY.md) for supported releases and disclosure
+guidance. Keep sensitive reports out of public issues and pull requests.
 
 ## Reporting bugs / requesting features
 
