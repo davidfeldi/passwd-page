@@ -41,9 +41,14 @@
 		const picker = document.createElement('input');
 		picker.type = 'file';
 		picker.accept = '.json,application/json';
+		picker.hidden = true;
+		picker.id = 'receipt-input';
+		picker.oncancel = () => picker.remove();
+		controller.signal.addEventListener('abort', () => picker.remove(), { once: true });
 		picker.onchange = async () => {
 			const file = picker.files?.[0];
 			picker.value = '';
+			picker.remove();
 			if (!file || controller.signal.aborted) return;
 			try {
 				const imported = await readReceipt(file);
@@ -52,6 +57,7 @@
 				if (!controller.signal.aborted) fileError = 'Choose a valid receipt for this site.';
 			}
 		};
+		document.body.appendChild(picker);
 		picker.click();
 	}
 
@@ -70,14 +76,18 @@
 		const controller = active = new AbortController();
 		revoking = true;
 		revokeError = '';
+		// A stalled connection must not trap the sender inside the dialog.
+		const timeout = setTimeout(() => controller.abort(), 15_000);
 		try {
 			await revokeSecret(target, controller.signal);
 		} catch (error) {
-			if (controller.signal.aborted) return;
+			if (active !== controller) return;
 			revoking = false;
 			unavailable = error instanceof ApiError && error.status === 404;
 			revokeError = revokeErrorMessage(error);
 			return;
+		} finally {
+			clearTimeout(timeout);
 		}
 		if (controller.signal.aborted) return;
 		clear();
