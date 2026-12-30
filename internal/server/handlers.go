@@ -65,7 +65,9 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dest any, strict bool) b
 		}
 	}
 	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
+	if errors.Is(err, errUploadLimit) {
+		uploadThrottled(w)
+	} else if errors.As(err, &tooLarge) {
 		writeError(w, http.StatusRequestEntityTooLarge, "body_too_large", "Request body too large")
 	} else {
 		writeError(w, http.StatusBadRequest, "invalid_request", "Expected a single JSON document")
