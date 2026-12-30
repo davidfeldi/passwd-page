@@ -166,13 +166,35 @@ server {
 
 ### Upgrade
 
+Inspect the unit and overrides locally with `sudo systemctl cat passwd-page`.
+The previous unit listened on every interface. Updating the executable alone
+keeps that binding. Preserve the existing database path, service account,
+proxy and required drop-ins. Keep a private copy of the old unit and binary.
+
+These commands assume the stock service. For a custom install, merge the
+new `-bind 127.0.0.1` and `UMask=0077` settings into the effective service,
+including any `ExecStart` override, and check that the proxy can reach it.
+
 ```sh
-git pull && (cd frontend && npm ci && npm run build)
-go build -o passwd-server ./cmd/passwd-server
+make passwd-server
 sudo systemctl stop passwd-page
 sudo install -m 0755 passwd-server /usr/local/bin/passwd-server
+sudo install -m 0644 deploy/passwd-page.service /etc/systemd/system/passwd-page.service
+sudo chmod 0700 /var/lib/passwd-page
+sudo systemctl daemon-reload
 sudo systemctl start passwd-page
+sudo systemctl show passwd-page -p UMask -p ExecStart
+sudo ss -ltnp 'sport = :8080'
+sudo stat -c '%a %U:%G %n' /var/lib/passwd-page /var/lib/passwd-page/data.db
+curl --fail http://127.0.0.1:8080/ready
 ```
+
+Expect loopback only, umask 0077, a 0700 directory and a 0600 database owned
+by the service account. Confirm proxy access and read a synthetic reusable
+link created before the upgrade. On rollback preserve the live database,
+private umask and network restrictions. Older binaries may require removing
+the new bind flag and restricting ingress outside the service. Keep compatible
+readers and the revocation endpoint available until outstanding links expire.
 
 ---
 

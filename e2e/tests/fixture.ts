@@ -9,15 +9,18 @@ import { once } from 'node:events';
 export { expect } from '@playwright/test';
 export const binary = (name: string) => resolve(__dirname, '../..', name);
 
-export async function startServer(dir: string, env: NodeJS.ProcessEnv = {}, onLog?: (line: string) => void) {
-  const child = spawn(binary('passwd-server'), [
-    '-bind', '127.0.0.1', '-port', '0', '-db', join(dir, 'test.db'),
+export async function startServer(dir: string, env: NodeJS.ProcessEnv = {}, onLog?: (line: string) => void, previous?: string) {
+  const child = spawn(previous ?? binary('passwd-server'), [
+    ...(previous ? [] : ['-bind', '127.0.0.1']), '-port', '0', '-db', join(dir, 'test.db'),
   ], { env: { PATH: process.env.PATH, ...env }, stdio: ['ignore', 'ignore', 'pipe'] });
   const closed = once(child, 'close');
-  const stop = async () => {
+  const stop = async (expectClean = true) => {
     child.kill('SIGTERM');
-    const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
-    try { await closed; } finally { clearTimeout(timer); }
+    const timer = setTimeout(() => child.kill('SIGKILL'), 12000);
+    try {
+      const [code, signal] = await closed;
+      if (expectClean && (code !== 0 || signal)) throw Error('Unexpected server exit: ' + (signal ?? code));
+    } finally { clearTimeout(timer); }
   };
   const lines = createInterface({ input: child.stderr });
   try {
@@ -38,7 +41,7 @@ export async function startServer(dir: string, env: NodeJS.ProcessEnv = {}, onLo
     });
     return { origin, stop };
   } catch (error) {
-    await stop();
+    await stop(false);
     throw error;
   }
 }

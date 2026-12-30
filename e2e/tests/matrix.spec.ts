@@ -36,7 +36,10 @@ test('reusable and legacy links survive cross-client reads', async ({ baseURL, p
   for (const args of [[], ['--legacy']]) {
     const link = cli(['create', '--no-burn', ...args], samples[0].bytes).toString().trim();
     expect((await receive(page, 'browser', link, samples[0])).equals(samples[0].bytes)).toBe(true);
-    expect(mcp('retrieve_secret', { url: link }).secret).toBe(samples[0].bytes.toString());
+    if (args.length) {
+      mcp('retrieve_secret', { url: link }, false);
+      expect((await receive(page, 'mcp', link, samples[0])).equals(samples[0].bytes)).toBe(true);
+    } else expect(mcp('retrieve_secret', { url: link }).secret).toBe(samples[0].bytes.toString());
     expect(cli(['get'], Buffer.from(link)).equals(samples[0].bytes)).toBe(true);
   }
 });
